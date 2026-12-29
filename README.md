@@ -47,6 +47,10 @@ registers its own `/radio`, `/stop`, `/lemmikud` and `/abi` commands, and any
 bot's command works for the radio in your channel. `!abi`, `!help` or `/abi`
 lists everything the bots can do.
 
+`/radio` without options opens the same menu as `!raadio`, visible only to you.
+With a country it lists that country's styles, and with a style or station name it
+searches right away. **Vaheta jaama** on a Now Playing message also opens the menu.
+
 A voice channel only ever has one radio. If a bot already plays in your channel,
 any menu or `/radio` command, from any of the bots, changes that bot's station.
 

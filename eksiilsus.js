@@ -43,6 +43,7 @@ try {
 // Force pkg to include these:
 try { require('sodium-native'); console.log("sodium-native loaded"); } catch (e) { console.error("sodium-native failed", e); }
 const {
+  buildMainMenu,
   showMainModeMenu,
   showCountryMenu,
   showStyleMenu,
@@ -113,13 +114,13 @@ const slashCommands = [
   { name: 'abi', description: 'Näita, mida raadiobot oskab' },
   {
     name: 'radio',
-    description: 'Otsi raadiojaamu riigi ja stiili järgi',
+    description: 'Ava raadiomenüü või otsi jaama riigi, stiili või nime järgi',
     options: [
       {
         type: 3,
         name: 'country',
         description: 'Riik',
-        required: true,
+        required: false,
         autocomplete: true,
       },
       {
@@ -664,9 +665,18 @@ async function handleInteraction(interaction) {
   }
 
   if (interaction.isChatInputCommand() && interaction.commandName === 'radio') {
-    const country = resolveCountryCode(interaction.options.getString('country', true));
+    const countryInput = interaction.options.getString('country');
     const style = interaction.options.getString('style') || '';
     const stationSearch = interaction.options.getString('station') || '';
+
+    if (!countryInput) {
+      await interaction.reply(style || stationSearch
+        ? { content: 'Otsimiseks vali ka riik. Ilma valikuteta avab `/radio` menüü.', flags: 64 }
+        : { ...buildMainMenu(), flags: 64 });
+      return;
+    }
+
+    const country = resolveCountryCode(countryInput);
 
     if (!countries.some((item) => item.code === country)) {
       await interaction.reply({
@@ -677,10 +687,8 @@ async function handleInteraction(interaction) {
     }
 
     if (!style && !stationSearch) {
-      await interaction.reply({
-        content: 'Lisa `style` laiemaks otsinguks või `station` konkreetse jaama leidmiseks.',
-        flags: 64,
-      });
+      await interaction.deferReply({ flags: 64 });
+      await showStyleMenu(interaction, country);
       return;
     }
 
@@ -701,7 +709,8 @@ async function handleInteraction(interaction) {
         await playRandomWorld(interaction, guildStates);
         attachListeners(guildId);
 
-        await showMainModeMenu(interaction.channel);
+        // A private menu stays usable, so only the public one is posted again.
+        if (!interaction.message.flags?.has(64)) await showMainModeMenu(interaction.channel);
         return;
       }
 
@@ -713,11 +722,7 @@ async function handleInteraction(interaction) {
 
       // ESTONIAN STATIC
       if (mode === 'estonian') {
-        await interaction.update({
-          content: 'Avan Eesti eelseatud jaamad…',
-          components: []
-        });
-        await radio.showRadioInterface(interaction.channel);
+        await interaction.update(radio.buildRadioInterface());
         return;
       }
 
@@ -841,9 +846,9 @@ async function handleInteraction(interaction) {
       return;
     }
 
+    // On Now Playing and failure messages: a menu only the clicker sees.
     if (id === 'radio_pick_other') {
-      await interaction.deferUpdate();
-      await showMainModeMenu(interaction.channel);
+      await interaction.reply({ ...buildMainMenu(), flags: 64 });
       return;
     }
 

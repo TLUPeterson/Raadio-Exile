@@ -530,6 +530,10 @@ async function startRadioStream(interaction, channelOrKey, guildStates) {
     const stationId = rememberStation(channelInfo);
     const controlRow = new ActionRowBuilder().addComponents(
       new ButtonBuilder()
+        .setCustomId('radio_pick_other')
+        .setLabel('Vaheta jaama')
+        .setStyle(ButtonStyle.Primary),
+      new ButtonBuilder()
         .setCustomId(`radio_favorite_add:${stationId}`)
         .setLabel('Lisa lemmikuks')
         .setStyle(ButtonStyle.Success),
@@ -625,12 +629,8 @@ async function startRadioStream(interaction, channelOrKey, guildStates) {
   }
 }
 
-async function showRadioInterface(channel) {
+function buildRadioInterface() {
   const radioKeys = Object.keys(radioChannels).filter(key => key !== 'stop');
-
-  if (radioKeys.length === 0) {
-    return channel.send("Raadiojaamu pole konfigureeritud.");
-  }
   if (radioKeys.length > 25) {
     console.warn("[Radio] Warning: More than 25 radio channels defined. Only the first 25 will be shown.");
   }
@@ -666,15 +666,10 @@ async function showRadioInterface(channel) {
 
   const buttonRow = new ActionRowBuilder().addComponents(randomButton, stopButton, backButton);
 
-  try {
-    await channel.send({
-      content: 'Vali raadiojaam menüüst või kasuta nuppe:',
-      components: [selectRow, buttonRow],
-    });
-  } catch (error) {
-    console.error("[Radio] Failed to send radio interface:", error);
-    await channel.send("Vabandust, raadio liidese kuvamisel tekkis viga.").catch(() => {});
-  }
+  return {
+    content: 'Vali raadiojaam menüüst või kasuta nuppe:',
+    components: [selectRow, buttonRow],
+  };
 }
 
 function disableComponents(components) {
@@ -698,6 +693,6 @@ module.exports = {
   isHlsStream,
   playRadioStream,
   resumeRadioStream,
-  showRadioInterface,
+  buildRadioInterface,
   disableComponents,
 };

@@ -59,9 +59,7 @@ function getCountryName(countryCode) {
   return countries.find((country) => country.code === countryCode)?.name || countryCode;
 }
 
-async function showMainModeMenu(channel, interaction = null) {
-  pruneMenuMessages();
-
+function buildMainMenu() {
   const modeMenu = new StringSelectMenuBuilder()
     .setCustomId('radio_mode')
     .setPlaceholder('Vali kuidas raadiot valida')
@@ -72,30 +70,28 @@ async function showMainModeMenu(channel, interaction = null) {
       { label: 'Lemmikud', value: 'favorites' },
     ]);
 
-  const modeRow = new ActionRowBuilder().addComponents(modeMenu);
+  return {
+    content: 'Vali uus raadiojaam:',
+    components: [new ActionRowBuilder().addComponents(modeMenu)],
+  };
+}
+
+async function showMainModeMenu(channel, interaction = null) {
+  pruneMenuMessages();
 
   if (interaction) {
     try {
       if (interaction.deferred || interaction.replied) {
-        return interaction.editReply({
-          content: 'Vali uus raadiojaam:',
-          components: [modeRow],
-        });
+        return interaction.editReply(buildMainMenu());
       }
 
-      return interaction.update({
-        content: 'Vali uus raadiojaam:',
-        components: [modeRow],
-      });
+      return interaction.update(buildMainMenu());
     } catch (error) {
       console.warn('showMainModeMenu interaction update failed', error);
     }
   }
 
-  const message = await channel.send({
-    content: 'Vali uus raadiojaam:',
-    components: [modeRow],
-  });
+  const message = await channel.send(buildMainMenu());
 
   menuMessages.set(channel.id, {
     id: message.id,
@@ -137,7 +133,7 @@ function buildHelp(prefix) {
         name: 'Raadio',
         value: [
           `\`${prefix}raadio\` – ava jaamade menüü`,
-          '`/radio` – otsi jaama riigi, stiili või nime järgi',
+          '`/radio` – ava sama menüü ainult endale või otsi kohe riigi, stiili või nime järgi',
           `\`${prefix}lemmikud\` või \`/lemmikud\` – ava serveri lemmikjaamad`,
           `\`${prefix}stop\` või \`/stop\` – peata raadio oma häälekanalis`,
         ].join('\n'),
@@ -153,7 +149,7 @@ function buildHelp(prefix) {
       },
       {
         name: 'Nupud mängiva jaama all',
-        value: '**Lisa lemmikuks** ja **Eemalda lemmikutest** muudavad selles sõnumis nimetatud jaama. **Peata** lõpetab raadio.',
+        value: '**Vaheta jaama** avab menüü. **Lisa lemmikuks** ja **Eemalda lemmikutest** muudavad selles sõnumis nimetatud jaama. **Peata** lõpetab raadio.',
       }
     );
   return { embeds: [embed] };
@@ -293,6 +289,7 @@ async function showStationMenu(interaction, countryCode, style) {
 }
 
 module.exports = {
+  buildMainMenu,
   showMainModeMenu,
   showCountryMenu,
   showStyleMenu,
