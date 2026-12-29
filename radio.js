@@ -625,20 +625,20 @@ async function startRadioStream(interaction, channelOrKey, guildStates) {
   }
 }
 
-async function showRadioInterface(message) {
+async function showRadioInterface(channel) {
   const radioKeys = Object.keys(radioChannels).filter(key => key !== 'stop');
 
   if (radioKeys.length === 0) {
-    return message.reply("Raadiojaamu pole konfigureeritud.");
+    return channel.send("Raadiojaamu pole konfigureeritud.");
   }
   if (radioKeys.length > 25) {
     console.warn("[Radio] Warning: More than 25 radio channels defined. Only the first 25 will be shown.");
   }
 
   const selectOptions = radioKeys.slice(0, 25).map(key => {
-    const channel = radioChannels[key];
+    const station = radioChannels[key];
     return new StringSelectMenuOptionBuilder()
-      .setLabel(channel.name)
+      .setLabel(station.name)
       .setValue(key);
   });
 
@@ -667,13 +667,13 @@ async function showRadioInterface(message) {
   const buttonRow = new ActionRowBuilder().addComponents(randomButton, stopButton, backButton);
 
   try {
-    await message.reply({
+    await channel.send({
       content: 'Vali raadiojaam menüüst või kasuta nuppe:',
       components: [selectRow, buttonRow],
     });
   } catch (error) {
     console.error("[Radio] Failed to send radio interface:", error);
-    message.reply("Vabandust, raadio liidese kuvamisel tekkis viga.");
+    await channel.send("Vabandust, raadio liidese kuvamisel tekkis viga.").catch(() => {});
   }
 }
 

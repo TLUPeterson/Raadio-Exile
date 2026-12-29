@@ -47,6 +47,7 @@ const {
   showCountryMenu,
   showStyleMenu,
   buildFavoritesMenu,
+  buildHelp,
   showFavoritesMenu
 } = require('./ui');
 
@@ -104,8 +105,12 @@ const UNEXPECTED_ERROR_TEXT = 'Midagi läks valesti. Proovi uuesti.';
 const FAVORITES_COMMANDS = new Set([
   'favourites', 'favorites', 'favourite', 'favorite', 'fav', 'favs', 'lemmikud', 'lemmik',
 ]);
+const HELP_COMMANDS = new Set(['abi', 'help']);
 const guildStates = new Collection();
-const radioSlashCommands = [
+const slashCommands = [
+  { name: 'stop', description: 'Peata raadio oma häälekanalis' },
+  { name: 'lemmikud', description: 'Ava serveri lemmikjaamad' },
+  { name: 'abi', description: 'Näita, mida raadiobot oskab' },
   {
     name: 'radio',
     description: 'Otsi raadiojaamu riigi ja stiili järgi',
@@ -379,52 +384,40 @@ function resolveCountryCode(input) {
   return upperInput;
 }
 
-async function registerGuildSlashCommands(clientInstance) {
+// Earlier versions also registered every command per server, which made Discord
+// list each one twice. Removes those copies; the global commands stay.
+async function removeGuildSlashCommands(clientInstance) {
+  const names = new Set(slashCommands.map((command) => command.name));
   for (const guild of clientInstance.guilds.cache.values()) {
     try {
       const existingCommands = await guild.commands.fetch();
-
-      for (const commandData of radioSlashCommands) {
-        const existingCommand = existingCommands.find((command) => command.name === commandData.name);
-        if (existingCommand) {
-          await existingCommand.edit(commandData);
-        } else {
-          await guild.commands.create(commandData);
-        }
+      for (const command of existingCommands.values()) {
+        if (names.has(command.name)) await command.delete();
       }
     } catch (error) {
-      console.error(`[Slash Commands] Failed to register for guild ${guild.id}:`, error);
+      console.error(`[Slash Commands] Failed to clean up guild ${guild.id}:`, error);
     }
   }
 }
 
 async function registerGlobalSlashCommands(clientInstance) {
   try {
-    const commands = await clientInstance.application.commands.set(radioSlashCommands);
+    const commands = await clientInstance.application.commands.set(slashCommands);
     const mentions = commands.map((command) => `</${command.name}:${command.id}>`);
 
     console.log('[Slash Commands] Global commands registered:', mentions.join(' '));
     console.log('[Slash Commands] Add these to the bot profile bio/description for clickable command links:', mentions.join(' '));
+    return true;
   } catch (error) {
     console.error('[Slash Commands] Failed to register global commands:', error);
+    return false;
   }
 }
 
 client.once(Events.ClientReady, async (c) => {
   console.log(`[Bot ${botInstanceNumber}/${botInstanceCount}] Logged in as ${c.user.tag}!`);
   guildStates.clear();
-  await registerGlobalSlashCommands(c);
-  await registerGuildSlashCommands(c);
-});
-
-client.on(Events.GuildCreate, async (guild) => {
-  try {
-    for (const commandData of radioSlashCommands) {
-      await guild.commands.create(commandData);
-    }
-  } catch (error) {
-    console.error(`[Slash Commands] Failed to register for new guild ${guild.id}:`, error);
-  }
+  if (await registerGlobalSlashCommands(c)) await removeGuildSlashCommands(c);
 });
 
 client.on(Events.Error, error => {
@@ -478,6 +471,12 @@ async function handleMessage(message) {
   // ----- MAIN RADIO ENTRY -----
   if (command === 'raadio' || command === 'radio') {
     await showMainModeMenu(message.channel);
+    return;
+  }
+
+  // ----- HELP -----
+  if (HELP_COMMANDS.has(command)) {
+    await message.reply(buildHelp(prefix));
     return;
   }
 
@@ -643,6 +642,27 @@ async function handleInteraction(interaction) {
     }
   }
 
+  if (interaction.isChatInputCommand() && interaction.commandName === 'stop') {
+    if (pool.isPooled()) {
+      await interaction.deferReply();
+      await interaction.editReply(await stopVoiceChannel(interaction.member, interaction.user.id));
+    } else {
+      await stopPlayback(guildId, guildStates, interaction);
+    }
+    return;
+  }
+
+  if (interaction.isChatInputCommand() && interaction.commandName === 'lemmikud') {
+    await interaction.deferReply({ flags: 64 });
+    await interaction.editReply(buildFavoritesMenu(await listFavorites(guildId)));
+    return;
+  }
+
+  if (interaction.isChatInputCommand() && interaction.commandName === 'abi') {
+    await interaction.reply({ ...buildHelp(prefix), flags: 64 });
+    return;
+  }
+
   if (interaction.isChatInputCommand() && interaction.commandName === 'radio') {
     const country = resolveCountryCode(interaction.options.getString('country', true));
     const style = interaction.options.getString('style') || '';
@@ -697,7 +717,7 @@ async function handleInteraction(interaction) {
           content: 'Avan Eesti eelseatud jaamad…',
           components: []
         });
-        await radio.showRadioInterface(interaction.message);
+        await radio.showRadioInterface(interaction.channel);
         return;
       }
 

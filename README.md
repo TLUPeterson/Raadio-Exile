@@ -43,12 +43,14 @@ npm start
 Normal prefix commands such as `!raadio` are automatically routed to a bot
 already serving your voice channel or to the first available bot. Address a
 specific bot by mentioning it, for example `@Radio Bot 2 stop`. Each bot also
-registers its own `/radio` command.
+registers its own `/radio`, `/stop`, `/lemmikud` and `/abi` commands, and any
+bot's command works for the radio in your channel. `!abi`, `!help` or `/abi`
+lists everything the bots can do.
 
 A voice channel only ever has one radio. If a bot already plays in your channel,
 any menu or `/radio` command, from any of the bots, changes that bot's station.
 
-`!stop` and the **Peata Esitus** button stop every bot in your voice channel. The
+`!stop`, `/stop` and the **Peata Esitus** button stop every bot in your voice channel. The
 **Peata** button on a Now Playing message stops the bot that posted it.
 
 Each bot can occupy one voice channel in a server, allowing up to three voice
@@ -59,8 +61,8 @@ channel cannot be reused in another channel until it is stopped.
 
 Favorites are shared by everyone in a Discord server. Use **Lisa lemmikuks** on
 a Now Playing message to save the station named in that message, or **Eemalda
-lemmikutest** to remove it. Open the saved stations with `!favourites` (or
-`!lemmikud`), or under **Lemmikud** in the main radio menu.
+lemmikutest** to remove it. Open the saved stations with `/lemmikud`,
+`!lemmikud` or `!favourites`, or under **Lemmikud** in the main radio menu.
 
 The three bot processes coordinate all writes through the pool launcher. Data is
 stored atomically in `data/favorites.json`, is limited to 25 stations per server,

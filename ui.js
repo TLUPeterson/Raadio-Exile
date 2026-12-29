@@ -2,6 +2,7 @@ const {
   ActionRowBuilder,
   ButtonBuilder,
   ButtonStyle,
+  EmbedBuilder,
   StringSelectMenuBuilder,
 } = require('discord.js');
 
@@ -124,6 +125,38 @@ async function showCountryMenu(interaction) {
     content: 'Vali riik:',
     components: [menuRow, btnRow],
   });
+}
+
+function buildHelp(prefix) {
+  const embed = new EmbedBuilder()
+    .setColor('#0066CC')
+    .setTitle('Raadioboti abi')
+    .setDescription('Liitu häälekanaliga ja vali jaam. Igas häälekanalis mängib korraga üks raadio.')
+    .addFields(
+      {
+        name: 'Raadio',
+        value: [
+          `\`${prefix}raadio\` – ava jaamade menüü`,
+          '`/radio` – otsi jaama riigi, stiili või nime järgi',
+          `\`${prefix}lemmikud\` või \`/lemmikud\` – ava serveri lemmikjaamad`,
+          `\`${prefix}stop\` või \`/stop\` – peata raadio oma häälekanalis`,
+        ].join('\n'),
+      },
+      {
+        name: 'YouTube ja Spotify',
+        value: [
+          `\`${prefix}yt <otsing või link>\` – mängi lugu YouTube'ist`,
+          `\`${prefix}spotify <otsing või link>\` – mängi Spotify lugu või esitusloendit`,
+          `\`${prefix}skip\` – jäta praegune lugu vahele`,
+          `\`${prefix}queue\` – näita järjekorda`,
+        ].join('\n'),
+      },
+      {
+        name: 'Nupud mängiva jaama all',
+        value: '**Lisa lemmikuks** ja **Eemalda lemmikutest** muudavad selles sõnumis nimetatud jaama. **Peata** lõpetab raadio.',
+      }
+    );
+  return { embeds: [embed] };
 }
 
 function buildFavoritesMenu(favorites) {
@@ -265,5 +298,6 @@ module.exports = {
   showStyleMenu,
   showStationMenu,
   buildFavoritesMenu,
+  buildHelp,
   showFavoritesMenu,
 };
