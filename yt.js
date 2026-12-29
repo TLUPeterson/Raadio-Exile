@@ -222,7 +222,7 @@ function normalizeVideoFromYtDlp(info, fallbackUrl) {
 async function ensureVoiceConnection(message, guildStates) {
   const voiceChannel = message.member?.voice?.channel;
   if (!voiceChannel) {
-    await message.reply('Liitu esmalt haale kanaliga!');
+    await message.reply('Liitu esmalt häälekanaliga!');
     return null;
   }
 
@@ -251,7 +251,7 @@ async function ensureVoiceConnection(message, guildStates) {
       console.log(`[YT] joinVoiceChannel called for guild ${guildId} (${voiceChannel.name})`);
     } else if (state.connection.joinConfig?.channelId !== voiceChannel.id) {
       await message.reply(
-        `Olen juba teises kanalis (${message.guild.channels.cache.get(state.connection.joinConfig.channelId)?.name}). Liiguta mind voi kasuta \`!stop\`.`
+        `Olen juba teises kanalis (${message.guild.channels.cache.get(state.connection.joinConfig.channelId)?.name}). Liiguta mind või kasuta \`!stop\`.`
       );
       return null;
     }
@@ -266,7 +266,7 @@ async function ensureVoiceConnection(message, guildStates) {
       }
     } catch (_) {}
     guildStates.delete(guildId);
-    await message.reply('Ei saanud haale kanaliga ühendust luua.');
+    await message.reply('Ei saanud häälekanaliga ühendust luua.');
     return null;
   }
 }
@@ -330,7 +330,7 @@ function addToQueue(message, video, guildId, guildStates, options = {}) {
   if (announce) {
     const queueEmbed = new EmbedBuilder()
       .setColor('#FF0000')
-      .setTitle('Lisatud jarkorda')
+      .setTitle('Lisatud järjekorda')
       .setDescription(`[${video.title}](${video.url})\nKestus: ${video.durationRaw || 'N/A'}`)
       .setThumbnail(video.thumbnails?.[0]?.url || null)
       .setFooter({ text: `Lisas: ${message.author.tag}` });
@@ -374,7 +374,7 @@ async function queueMultipleSearches(message, queries, guildStates) {
 
 async function playYouTube(message, args, guildStates) {
   if (!args.length) {
-    return message.reply("Palun sisesta YouTube'i otsingusona voi link.");
+    return message.reply("Palun sisesta YouTube'i otsingusõna või link.");
   }
 
   try {
@@ -385,14 +385,14 @@ async function playYouTube(message, args, guildStates) {
     if (!result.ok) {
       if (result.reason === 'voice') return;
       if (result.reason === 'not_found') {
-        return message.reply('Ei leidnud selle paringuga YouTube videot.');
+        return message.reply("Ei leidnud selle päringuga YouTube'i videot.");
       }
-      return message.reply('YouTube otsingul tekkis viga.');
+      return message.reply("YouTube'i otsingul tekkis viga.");
     }
   } catch (error) {
     console.error('[YT] Unexpected playYouTube error:', error);
     await message.reactions.removeAll().catch(() => {});
-    return message.reply('YouTube otsingul tekkis viga.');
+    return message.reply("YouTube'i otsingul tekkis viga.");
   }
 }
 
@@ -434,7 +434,7 @@ async function playFromQueue(guildId, guildStates) {
         const playerIdle = !latestState.player || latestState.player.state.status === AudioPlayerStatus.Idle;
         const queueEmpty = !latestState.queue || latestState.queue.length === 0;
         if (playerIdle && queueEmpty) {
-          latestState.textChannel?.send('YouTube jarkord on tuhi, lahkun kanalist passiivsuse tottu.').catch(console.error);
+          latestState.textChannel?.send("YouTube'i järjekord on tühi, lahkun kanalist passiivsuse tõttu.").catch(console.error);
           try {
             latestState.connection.destroy();
           } catch (_) {}
@@ -443,7 +443,7 @@ async function playFromQueue(guildId, guildStates) {
       }
     }, 300_000);
 
-    state.textChannel?.send('YouTube jarkord on tuhi.').catch(console.error);
+    state.textChannel?.send("YouTube'i järjekord on tühi.").catch(console.error);
     return;
   }
 
@@ -501,7 +501,7 @@ async function playFromQueue(guildId, guildStates) {
 
     const playingEmbed = new EmbedBuilder()
       .setColor('#FF0000')
-      .setTitle('Mangib nuud (YouTube)')
+      .setTitle('Mängib nüüd (YouTube)')
       .setDescription(`[${video.title}](${video.url})\nKestus: ${video.durationRaw || 'N/A'}`)
       .setThumbnail(video.thumbnails?.[0]?.url || null)
       .setTimestamp();
@@ -509,7 +509,7 @@ async function playFromQueue(guildId, guildStates) {
     state.textChannel?.send({ embeds: [playingEmbed] }).catch(console.error);
   } catch (error) {
     console.error(`[YT Playback] Error playing ${video?.title || 'unknown'} for guild ${guildId}:`, error);
-    state.textChannel?.send(`Viga video mangimisel: ${error.message || error}`).catch(console.error);
+    state.textChannel?.send(`Viga video mängimisel: ${error.message || error}`).catch(console.error);
     state.queue.shift();
     playFromQueue(guildId, guildStates);
   }
@@ -533,7 +533,7 @@ function attachLocalPlayerListeners(guildId, guildStates) {
         setImmediate(() => playFromQueue(guildId, guildStates));
       } else {
         currentState.currentSourceType = null;
-        currentState.textChannel?.send('Jarkord loppes.').catch(console.error);
+        currentState.textChannel?.send('Järjekord lõppes.').catch(console.error);
         clearTimeout(currentState.timeoutId);
         currentState.timeoutId = setTimeout(() => {
           const latest = guildStates.get(guildId);
@@ -556,7 +556,7 @@ function attachLocalPlayerListeners(guildId, guildStates) {
 
     currentState.currentYtDlpProcess = null;
     console.error(`[YT Local Listener] Player error for guild ${guildId}:`, error);
-    currentState.textChannel?.send(`Pleieril viga: ${error.message || error}`).catch(console.error);
+    currentState.textChannel?.send(`Pleieri viga: ${error.message || error}`).catch(console.error);
 
     if (currentState.queue && currentState.queue.length > 0) {
       currentState.queue.shift();
@@ -582,20 +582,20 @@ async function skipSong(message, guildStates) {
   const state = guildStates.get(guildId);
 
   if (!state || !state.player) {
-    return message.reply('Praegu ei mangi midagi.');
+    return message.reply('Praegu ei mängi midagi.');
   }
   if (state.currentSourceType !== 'youtube') {
-    return message.reply('Praegu ei mangi YouTube jarkorda, ei saa vahele jatta.');
+    return message.reply("Praegu ei mängi YouTube'i järjekord, ei saa vahele jätta.");
   }
   if (!state.queue || state.queue.length <= 1) {
     if (!state.queue || state.queue.length === 0) {
-      return message.reply('Jarkord on tuhi, midagi pole vahele jatta.');
+      return message.reply('Järjekord on tühi, midagi pole vahele jätta.');
     }
-    return message.reply('Jarkorras pole rohkem laule peale praeguse.');
+    return message.reply('Järjekorras pole peale praeguse rohkem laule.');
   }
 
   const skippedVideo = state.queue[0];
-  message.reply(`Jatan vahele: ${skippedVideo.title}`).catch(console.error);
+  message.reply(`Jätan vahele: ${skippedVideo.title}`).catch(console.error);
   try {
     state.player.stop(true);
   } catch (error) {
@@ -608,7 +608,7 @@ async function showQueue(message, guildStates) {
   const state = guildStates.get(guildId);
 
   if (!state || !state.queue || state.queue.length === 0) {
-    return message.reply('Jarkord on tuhi.');
+    return message.reply('Järjekord on tühi.');
   }
 
   const nowPlaying = state.queue[0];
@@ -616,13 +616,13 @@ async function showQueue(message, guildStates) {
 
   const embed = new EmbedBuilder()
     .setColor('#FF0000')
-    .setTitle('Muusika jarkord')
+    .setTitle('Muusika järjekord')
     .setDescription(
-      `**Praegu mangib:**\n[${nowPlaying.title}](${nowPlaying.url}) - ${nowPlaying.durationRaw || 'N/A'}\n\n` +
+      `**Praegu mängib:**\n[${nowPlaying.title}](${nowPlaying.url}) - ${nowPlaying.durationRaw || 'N/A'}\n\n` +
       (upcoming.length > 0
-        ? `**Jargmisena (${upcoming.length}/${state.queue.length - 1}):**\n` +
+        ? `**Järgmisena (${upcoming.length}/${state.queue.length - 1}):**\n` +
           upcoming.map((video, index) => `${index + 1}. [${video.title}](${video.url}) - ${video.durationRaw || 'N/A'}`).join('\n')
-        : 'Rohkem laule jarkorras pole.') +
+        : 'Rohkem laule järjekorras pole.') +
       (state.queue.length > 11 ? `\n...ja veel ${state.queue.length - 11} laulu.` : '')
     )
     .setTimestamp();

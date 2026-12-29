@@ -91,7 +91,7 @@ async function resolveSpotifyPlaylist(input) {
 
 async function playSpotify(message, args, guildStates) {
   if (!args.length) {
-    return message.reply('Sisesta Spotify loo nimi, Spotify track link voi Spotify playlist link.');
+    return message.reply('Sisesta Spotify loo nimi, Spotify loo link või Spotify esitusloendi link.');
   }
 
   if (!process.env.SPOTIFY_CLIENT_ID || !process.env.SPOTIFY_CLIENT_SECRET) {
@@ -108,11 +108,11 @@ async function playSpotify(message, args, guildStates) {
         .filter(Boolean);
 
       if (queries.length === 0) {
-        return message.reply('Selles Spotify playlistis ei ole mangitavaid lugusid.');
+        return message.reply('Selles Spotify esitusloendis ei ole mängitavaid lugusid.');
       }
 
       await message.channel.send(
-        `Spotify playlist: **${playlistResult.playlist.name}**\nLisan YouTube jarkorda ${queries.length} lugu.`
+        `Spotify esitusloend: **${playlistResult.playlist.name}**\nLisan YouTube'i järjekorda ${queries.length} lugu.`
       );
 
       const queueResults = await youtube.queueMultipleSearches(message, queries, guildStates);
@@ -120,8 +120,8 @@ async function playSpotify(message, args, guildStates) {
       const failedCount = queueResults.length - successCount;
 
       await message.channel.send(
-        `Spotify playlist lisatud. Leidsin YouTube'ist ${successCount}/${queueResults.length} lugu.` +
-        (failedCount > 0 ? ` ${failedCount} lugu jai leidmata.` : '')
+        `Spotify esitusloend lisatud. Leidsin YouTube'ist ${successCount}/${queueResults.length} lugu.` +
+        (failedCount > 0 ? ` ${failedCount} lugu jäi leidmata.` : '')
       );
       return;
     }
@@ -137,13 +137,13 @@ async function playSpotify(message, args, guildStates) {
     if (!result.ok) {
       if (result.reason === 'voice') return;
       if (result.reason === 'not_found') {
-        return message.reply('Leidsin Spotify loo, aga ei leidnud sellele YouTube vastet.');
+        return message.reply('Leidsin Spotify loo, aga ei leidnud sellele YouTube\'ist vastet.');
       }
-      return message.reply('Spotify loo YouTube otsing ebaonnestus.');
+      return message.reply("Spotify loo otsing YouTube'ist ebaõnnestus.");
     }
 
     await message.channel.send(
-      `Spotify vaste: **${track.name}** - **${track.artists.map((artist) => artist.name).join(', ')}**\nLisatud YouTube jarkorda.`
+      `Spotify vaste: **${track.name}** - **${track.artists.map((artist) => artist.name).join(', ')}**\nLisatud YouTube'i järjekorda.`
     );
   } catch (error) {
     console.error('[Spotify] Playback resolution failed:', error);

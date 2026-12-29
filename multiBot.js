@@ -2,20 +2,26 @@ require('dotenv').config();
 
 const { fork } = require('child_process');
 const path = require('path');
-const { FavoritesStore } = require('./favorites');
+const { FavoritesStore, getStationId } = require('./favorites');
 const { HistoryStore } = require('./history');
 const { startDashboard } = require('./dashboard');
+const { PlaybackCoordinator } = require('./playbackCoordinator');
 const countries = require('./data/countries');
 const { radioChannels } = require('./radio');
 const { getCountryStations, getStationsForCountrySearch, getStationsForCountryStyle } = require('./styleAvailability');
 
 const MAX_BOTS = 3;
+const CLAIM_WINDOW_MS = 500;
+const PLAY_COMMAND_TIMEOUT_MS = 60_000;
+const COMMAND_TIMEOUT_MS = 12_000;
 const children = new Map();
 const pendingClaims = new Map();
+const finalizedClaims = new Set();
 const favoritesStore = new FavoritesStore();
 const historyStore = new HistoryStore();
 const pendingStatusRequests = new Map();
 const pendingCommandRequests = new Map();
+const coordinator = new PlaybackCoordinator({ collectStatuses, sendCommand: sendDashboardCommand });
 let requestSequence = 0;
 let shuttingDown = false;
 
@@ -31,6 +37,8 @@ function finalizeClaim(requestId) {
   if (!pending) return;
   pendingClaims.delete(requestId);
   clearTimeout(pending.timer);
+  finalizedClaims.add(requestId);
+  setTimeout(() => finalizedClaims.delete(requestId), 60_000).unref();
 
   const candidates = [...pending.claims.values()];
   const winner = chooseClaimWinner(candidates);
@@ -40,24 +48,54 @@ function finalizeClaim(requestId) {
       type: 'pool-claim-result',
       requestId,
       selected: claim.instanceNumber === winner?.instanceNumber,
-      noFreeBot: !candidates.some((candidate) => candidate.availability !== 'busy'),
     });
   }
 }
 
 function recordClaim(child, message, count) {
   const requestId = message.requestId;
+  if (finalizedClaims.has(requestId)) {
+    // Another bot already won. Without this a slow bot would answer the command too.
+    child.send?.({ type: 'pool-claim-result', requestId, selected: false });
+    return;
+  }
+
   let pending = pendingClaims.get(requestId);
   if (!pending) {
     pending = {
       claims: new Map(),
-      timer: setTimeout(() => finalizeClaim(requestId), 200),
+      timer: setTimeout(() => finalizeClaim(requestId), CLAIM_WINDOW_MS),
     };
     pendingClaims.set(requestId, pending);
   }
 
   pending.claims.set(message.instanceNumber, { ...message, child });
-  if (pending.claims.size >= count) finalizeClaim(requestId);
+  if (pending.claims.size >= count || message.availability === 'same') finalizeClaim(requestId);
+}
+
+async function findStation({ guildId, stationId, name }) {
+  const isMatch = (station) => (stationId
+    ? getStationId(station.url) === stationId
+    : station.name === name);
+  const favorites = await favoritesStore.list(guildId);
+  return favorites.find(isMatch) ||
+    Object.values(radioChannels).find(isMatch) ||
+    historyStore.findStation(guildId, { stationId, name });
+}
+
+async function handlePoolRequest(child, instanceNumber, message) {
+  const { requestId, operation, payload } = message;
+  try {
+    let result;
+    if (operation === 'play') result = await coordinator.play(payload, instanceNumber);
+    else if (operation === 'reserve') result = await coordinator.reserve({ ...payload, preferredInstance: instanceNumber });
+    else if (operation === 'stop') result = await coordinator.stop(payload);
+    else if (operation === 'find-station') result = await findStation(payload);
+    else throw new Error('Unknown pool operation.');
+    if (child.connected) child.send({ type: 'pool-result', requestId, result });
+  } catch (error) {
+    if (child.connected) child.send({ type: 'pool-result', requestId, error: error.message });
+  }
 }
 
 async function handleFavoritesRequest(child, message) {
@@ -115,7 +153,7 @@ function sendDashboardCommand(instanceNumber, command) {
     const timeoutId = setTimeout(() => {
       pendingCommandRequests.delete(requestId);
       reject(new Error('Bot command timed out.'));
-    }, 25_000);
+    }, command.operation === 'play' ? PLAY_COMMAND_TIMEOUT_MS : COMMAND_TIMEOUT_MS);
     pendingCommandRequests.set(requestId, { resolve, reject, timeoutId });
     child.send({ type: 'dashboard-command', requestId, command });
   });
@@ -168,15 +206,9 @@ async function getDashboardOverview(userGuildIds, selectedGuildId) {
 }
 
 async function playFromDashboard(command) {
-  const statuses = await collectStatuses();
-  const candidates = statuses.map((status) => {
-    const guild = status.guilds?.find((item) => item.id === command.guildId);
-    return guild ? { instanceNumber: status.instanceNumber, session: guild.session } : null;
-  }).filter(Boolean);
-  const winner = candidates.find((candidate) => candidate.session?.voiceChannelId === command.voiceChannelId) ||
-    candidates.find((candidate) => !candidate.session);
-  if (!winner) throw new Error('All radio bots are already occupied in this server.');
-  return sendDashboardCommand(winner.instanceNumber, { ...command, operation: 'play' });
+  const result = await coordinator.play({ ...command, source: 'web' });
+  if (result.noFreeBot) throw new Error('All radio bots are already occupied in this server.');
+  return result;
 }
 
 async function searchDashboardStations({ country, style, query }) {
@@ -233,6 +265,8 @@ function startBot(token, index, count) {
   children.set(instanceNumber, child);
   child.on('message', (message) => {
     if (message?.type === 'pool-claim') recordClaim(child, message, count);
+    if (message?.type === 'pool-request') handlePoolRequest(child, instanceNumber, message);
+    if (message?.type === 'pool-release') coordinator.release(message.leaseId);
     if (message?.type === 'favorites-request') handleFavoritesRequest(child, message);
     if (message?.type === 'dashboard-status-result') recordStatusResult(message);
     if (message?.type === 'dashboard-command-result') recordCommandResult(message);
@@ -243,6 +277,7 @@ function startBot(token, index, count) {
 
   child.on('exit', (code, signal) => {
     children.delete(instanceNumber);
+    coordinator.releaseInstance(instanceNumber);
     if (shuttingDown) return;
 
     console.error(

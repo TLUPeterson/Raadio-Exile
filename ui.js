@@ -126,7 +126,7 @@ async function showCountryMenu(interaction) {
   });
 }
 
-async function showFavoritesMenu(interaction, favorites) {
+function buildFavoritesMenu(favorites) {
   const backBtn = new ButtonBuilder()
     .setCustomId('radio_back_main')
     .setLabel('Tagasi')
@@ -145,13 +145,16 @@ async function showFavoritesMenu(interaction, favorites) {
   }
 
   rows.push(new ActionRowBuilder().addComponents(backBtn));
-  const payload = {
+  return {
     content: favorites.length > 0
       ? `Vali serveri lemmikjaam (${favorites.length}/25):`
       : 'Sellel serveril pole veel lemmikjaamu. Lisa jaam nupuga "Lisa lemmikuks".',
     components: rows,
   };
+}
 
+async function showFavoritesMenu(interaction, favorites) {
+  const payload = buildFavoritesMenu(favorites);
   if (interaction.deferred || interaction.replied) return interaction.editReply(payload);
   return interaction.update(payload);
 }
@@ -161,15 +164,34 @@ async function showStyleMenu(interaction, countryCode) {
     await interaction.deferUpdate();
   }
 
-  const styleOptions = await getAvailableStyleChoices(countryCode, {
-    limit: 25,
-    includeRandom: true,
-    maxProbes: 24,
-  });
+  let styleOptions;
+  try {
+    styleOptions = await getAvailableStyleChoices(countryCode, {
+      limit: 25,
+      includeRandom: true,
+      maxProbes: 24,
+    });
+  } catch (error) {
+    console.error(`[FMStream] Could not load styles for ${countryCode}:`, error);
+    await interaction.editReply({
+      content: 'Raadiojaamade otsing praegu ei vasta. Proovi mõne hetke pärast uuesti.',
+      components: [new ActionRowBuilder().addComponents(
+        new ButtonBuilder()
+          .setCustomId(`radio_back_style:${countryCode}`)
+          .setLabel('Proovi uuesti')
+          .setStyle(ButtonStyle.Primary),
+        new ButtonBuilder()
+          .setCustomId('radio_back_country')
+          .setLabel('Tagasi')
+          .setStyle(ButtonStyle.Secondary)
+      )],
+    });
+    return;
+  }
 
   const menu = new StringSelectMenuBuilder()
     .setCustomId(`radio_style:${countryCode}`)
-    .setPlaceholder('Vali stiil/zhanr')
+    .setPlaceholder('Vali stiil/žanr')
     .addOptions(styleOptions);
 
   const menuRow = new ActionRowBuilder().addComponents(menu);
@@ -180,7 +202,7 @@ async function showStyleMenu(interaction, countryCode) {
   const btnRow = new ActionRowBuilder().addComponents(backBtn);
 
   await interaction.editReply({
-    content: `Valitud riik: **${getCountryName(countryCode)}**\nVali nuud stiil/zhanr:`,
+    content: `Valitud riik: **${getCountryName(countryCode)}**\nVali nüüd stiil/žanr:`,
     components: [menuRow, btnRow],
   });
 }
@@ -191,7 +213,7 @@ async function showStationMenu(interaction, countryCode, style) {
     api = await fmstream({ c: countryCode, style, hq: 1 });
   } catch (error) {
     return interaction.update({
-      content: 'Tekkis viga jaamade parimisel. Proovi uuesti.',
+      content: 'Tekkis viga jaamade pärimisel. Proovi uuesti.',
       components: [],
     });
   }
@@ -242,5 +264,6 @@ module.exports = {
   showCountryMenu,
   showStyleMenu,
   showStationMenu,
+  buildFavoritesMenu,
   showFavoritesMenu,
 };

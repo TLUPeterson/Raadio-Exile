@@ -1,6 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const { getStationId } = require('./favorites');
 
 const MAX_HISTORY_ENTRIES = Number(process.env.HISTORY_MAX_ENTRIES || 5_000);
 const DEFAULT_HISTORY_FILE = process.env.HISTORY_FILE
@@ -57,6 +58,16 @@ class HistoryStore {
       data.entries = data.entries.slice(0, Math.max(100, MAX_HISTORY_ENTRIES));
       await this.write(data);
       return normalized;
+    });
+  }
+
+  findStation(guildId, { stationId, name }) {
+    return this.enqueue(async () => {
+      const data = await this.read();
+      const match = data.entries.find((entry) => entry.guildId === String(guildId) && (stationId
+        ? getStationId(entry.station.url) === stationId
+        : entry.station.name === name));
+      return match?.station || null;
     });
   }
 

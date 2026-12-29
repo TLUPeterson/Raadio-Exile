@@ -7,6 +7,10 @@ const DEFAULT_FAVORITES_FILE = process.env.FAVORITES_FILE
   ? path.resolve(process.env.FAVORITES_FILE)
   : path.join(__dirname, 'data', 'favorites.json');
 
+function getStationId(url) {
+  return crypto.createHash('sha256').update(String(url).trim()).digest('hex').slice(0, 16);
+}
+
 function normalizeStation(station, addedBy) {
   const name = String(station?.name || '').trim().slice(0, 100);
   const url = String(station?.url || '').trim();
@@ -18,7 +22,7 @@ function normalizeStation(station, addedBy) {
   }
 
   return {
-    id: crypto.createHash('sha256').update(url).digest('hex').slice(0, 16),
+    id: getStationId(url),
     name,
     url,
     logo: station.logo ? String(station.logo).slice(0, 2_000) : null,
@@ -144,6 +148,7 @@ function runOperation(operation, guildId, payload = {}) {
 module.exports = {
   FavoritesStore,
   MAX_FAVORITES_PER_GUILD,
+  getStationId,
   addFavorite: (guildId, station, addedBy) => runOperation('add', guildId, { station, addedBy }),
   listFavorites: (guildId) => runOperation('list', guildId),
   removeFavorite: (guildId, url) => runOperation('remove', guildId, { url }),

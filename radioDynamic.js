@@ -1,4 +1,4 @@
-const { ActionRowBuilder, StringSelectMenuBuilder } = require('discord.js');
+const { ActionRowBuilder, ButtonBuilder, ButtonStyle, StringSelectMenuBuilder } = require('discord.js');
 const { fmstream } = require('./fmstream');
 const countries = require('./data/countries');
 const radio = require('./radio');
@@ -62,6 +62,35 @@ function pruneStationSearches(state) {
       state.stationSearches.delete(userId);
     }
   }
+}
+
+// Directory entries can lack a name, an id or a stream address.
+function getStationName(station) {
+  return String(station.program || '').trim() || 'Nimetu jaam';
+}
+
+function getStationUrls(station) {
+  return (station.urls || [])
+    .map((item) => item?.url || item)
+    .filter((url) => typeof url === 'string' && /^https?:\/\//i.test(url));
+}
+
+function getStationKey(station) {
+  return String(station.id || getStationUrls(station)[0]).slice(0, 100);
+}
+
+function getPlayableStations(stations) {
+  const keys = new Set();
+  return stations.filter((station) => {
+    if (getStationUrls(station).length === 0 || keys.has(getStationKey(station))) return false;
+    keys.add(getStationKey(station));
+    return true;
+  });
+}
+
+function toPlayableStation(station) {
+  const [url, ...fallbackUrls] = getStationUrls(station);
+  return { name: getStationName(station), url, fallbackUrls: fallbackUrls.slice(0, 20) };
 }
 
 function formatStationDescription(station) {
@@ -140,11 +169,11 @@ async function showStyleMenu(interaction, countryCode) {
   });
   const menu = new StringSelectMenuBuilder()
     .setCustomId(`radio_style:${countryCode}`)
-    .setPlaceholder('Vali stiil/zhanr')
+    .setPlaceholder('Vali stiil/žanr')
     .addOptions(styleOptions);
 
   await respondToInteraction(interaction, {
-    content: `Valitud riik: **${getCountryName(countryCode)}**\nVali nuud stiil/zhanr:`,
+    content: `Valitud riik: **${getCountryName(countryCode)}**\nVali nüüd stiil/žanr:`,
     components: [new ActionRowBuilder().addComponents(menu)],
   });
 }
@@ -183,7 +212,7 @@ async function showStationMenu(interaction, countryCode, style, guildStates, opt
           components: [new ActionRowBuilder().addComponents(
             new StringSelectMenuBuilder()
               .setCustomId(`radio_style:${countryCode}`)
-              .setPlaceholder('Vali muu stiil/zhanr')
+              .setPlaceholder('Vali muu stiil/žanr')
               .addOptions(styleOptions)
           )],
         });
@@ -197,11 +226,17 @@ async function showStationMenu(interaction, countryCode, style, guildStates, opt
   } catch (error) {
     console.error('[FMStream] Error fetching stations:', error);
     return respondToInteraction(interaction, {
-      content: 'Tekkis viga jaamade parimisel. Proovi uuesti.',
-      components: [],
+      content: 'Raadiojaamade otsing praegu ei vasta. Proovi mõne hetke pärast uuesti.',
+      components: [new ActionRowBuilder().addComponents(
+        new ButtonBuilder()
+          .setCustomId(`radio_back_style:${countryCode}`)
+          .setLabel('Proovi uuesti')
+          .setStyle(ButtonStyle.Primary)
+      )],
     });
   }
 
+  stations = getPlayableStations(stations);
   if (!stations.length) {
     if (stationSearch) {
       return respondToInteraction(interaction, {
@@ -217,11 +252,11 @@ async function showStationMenu(interaction, countryCode, style, guildStates, opt
     });
     const styleMenu = new StringSelectMenuBuilder()
       .setCustomId(`radio_style:${countryCode}`)
-      .setPlaceholder('Vali muu stiil/zhanr')
+      .setPlaceholder('Vali muu stiil/žanr')
       .addOptions(styleOptions);
 
     return respondToInteraction(interaction, {
-      content: `Jaamu ei leitud riigile **${countryCode}** ja stiiliga **${getStyleLabel(resolvedStyle)}**.\nVali moni muu stiil:`,
+      content: `Jaamu ei leitud riigile **${getCountryName(countryCode)}** ja stiiliga **${getStyleLabel(resolvedStyle)}**.\nVali mõni muu stiil:`,
       components: [new ActionRowBuilder().addComponents(styleMenu)],
     });
   }
@@ -237,9 +272,9 @@ async function showStationMenu(interaction, countryCode, style, guildStates, opt
   });
 
   const stationOptions = stations.slice(0, 25).map((station) => ({
-    label: station.program.slice(0, 80),
+    label: getStationName(station).slice(0, 80),
     description: formatStationDescription(station),
-    value: String(station.id),
+    value: getStationKey(station),
   }));
 
   const menu = new StringSelectMenuBuilder()
@@ -270,7 +305,7 @@ async function pickStation(interaction, guildStates) {
     });
   }
 
-  const station = cache.find((item) => String(item.id) === stationId);
+  const station = cache.find((item) => getStationKey(item) === stationId);
   if (!station) {
     return interaction.followUp({
       content: 'Jaama ei leitud. Proovi uuesti.',
@@ -278,17 +313,9 @@ async function pickStation(interaction, guildStates) {
     });
   }
 
-  const stream = station.urls?.[0]?.url || station.urls?.[0] || null;
-  if (!stream) {
-    return interaction.followUp({
-      content: `Jaamal **${station.program}** puudub toimiv URL.`,
-      ephemeral: true,
-    });
-  }
-
   await radio.playRadioStream(
     interaction,
-    { name: station.program, url: stream },
+    toPlayableStation(station),
     guildStates
   );
 }
@@ -304,7 +331,7 @@ async function playRandomWorld(interaction, guildStates) {
   } catch (error) {
     console.error('[FMStream] Error fetching random station:', error);
     return interaction.followUp({
-      content: 'Tekkis viga juhusliku jaama toomisel.',
+      content: 'Raadiojaamade otsing praegu ei vasta. Proovi mõne hetke pärast uuesti.',
       ephemeral: true,
     });
   }
@@ -316,9 +343,8 @@ async function playRandomWorld(interaction, guildStates) {
     });
   }
 
-  const station = api.data[0];
-  const stream = station.urls?.[0]?.url;
-  if (!stream) {
+  const [station] = getPlayableStations(api.data);
+  if (!station) {
     return interaction.followUp({
       content: 'Juhuslikul jaamal puudub striim.',
       ephemeral: true,
@@ -326,13 +352,13 @@ async function playRandomWorld(interaction, guildStates) {
   }
 
   await interaction.followUp({
-    content: `Juhuslik jaam: **${station.program}** (${station.country})`,
+    content: `Juhuslik jaam: **${getStationName(station)}** (${station.country || 'riik teadmata'})`,
     ephemeral: true,
   }).catch(() => {});
 
   await radio.playRadioStream(
     interaction,
-    { name: station.program, url: stream },
+    toPlayableStation(station),
     guildStates
   );
 }

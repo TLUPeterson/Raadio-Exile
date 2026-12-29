@@ -10,6 +10,8 @@ const {
 const https = require('https');
 const http = require('http');
 const { URL } = require('url');
+const pool = require('./poolClient');
+const { getStationId } = require('./favorites');
 
 const RADIO_CONNECT_TIMEOUT_MS = Number(process.env.RADIO_CONNECT_TIMEOUT_MS || 15_000);
 const HLS_CONTENT_TYPE_PATTERN = /(?:application|audio)\/(?:vnd\.apple\.mpegurl|x-mpegurl)/i;
@@ -26,66 +28,120 @@ const radioChannels = {
   'raadio2': {
     name: 'Raadio 2',
     url: 'https://icecast.err.ee/raadio2madal.mp3',
-    logo: 'https://upload.wikimedia.org/wikipedia/commons/e/e0/R2_logo.svg',
+    logo: 'https://s.err.ee/www/images/favicon/R2Favicon@2x.png',
     color: '#FF0000'
   },
   'viker': {
     name: 'Vikerraadio',
     url: 'https://icecast.err.ee/vikerraadiomadal.mp3',
-    logo: 'https://upload.wikimedia.org/wikipedia/commons/e/e0/Vikerraadio_logo_%282015%29.webp',
+    logo: 'https://s.err.ee/www/images/favicon/Vikr_favicon@2x.png',
     color: '#0066CC'
   },
   'kuku': {
     name: 'Raadio Kuku',
-    url: 'https://le08.euddn.net/79b78be4e1816bef40e0908f8c2f9a90155ae56b748c3dee2332caf36204d6af17dafbf788e38cb194b274ef1ef30b1815488419930462f9f93e00cb86934efd0072e2bb0505b74ab2511be0f27b9f12799c1aa7fd6d95f6a3bb8d4aa6c275bb39807245e30e6e9747be619be448c339b1495016e93a3b26a4f5628f306d58b48a5785392db6862191c8cf94f3b45b5c8d0bf9463478531d7773a8530139623a7896af20acd286504dc8003ad43c5b58/kuku_low.mp3',
-    logo: 'https://upload.wikimedia.org/wikipedia/commons/3/36/Kuku_Raadio_Logo.svg',
+    url: 'https://router.euddn.net/8103046e16b71d15d692b57c187875c7/kuku_low.mp3',
+    logo: 'https://kuku.postimees.ee/apple-touch-icon.png',
     color: '#FF6600'
   },
   'skyplus': {
     name: 'SkyPlus',
-    url: 'https://edge03.cdn.bitflip.ee:8888/SKYPLUS?_i=c1283824',
-    logo: 'https://upload.wikimedia.org/wikipedia/commons/e/e3/Logo_Sky_Plus.svg',
+    url: 'https://stream.skymedia.ee/live/SKYPLUS',
+    logo: 'https://sky.ee/storage/radio-stations/2026/03/Station-Icon-1024x1024.png',
     color: '#F4D03F'
   },
   'elmar': {
     name: 'Raadio Elmar',
-    url: 'https://le08.euddn.net/c1ea79029e3f6c126ea59b8e54d9eddec0b9a60e889060bffcfd373a5ee3afc81881f30782fd3d0580e7c0941c6a08d63dba1f5696e01048627e537db0661918a6103996b249df90ecae951f9341b2332893afe0dd1e1d62e12ac0e236276b1d593228e98f8e06dc91d712e9d490731010509ea4599b4fda7a86ea6d03c00a5d003f27b47c34ed2b075382cfd37c11621acd489749d4018c3db1d9fcb8b3e907c3dfe681832423d540786f3bd4173248/elmar_low.mp3',
-    logo: 'https://raadioelmar.ee/images/elmar-logo.svg',
+    url: 'https://router.euddn.net/8103046e16b71d15d692b57c187875c7/elmar_low.mp3',
+    logo: 'https://elmar.postimees.ee/favicons/elmar/apple-touch-icon.png',
     color: '#E67E22'
   },
   'retro': {
     name: 'Retro FM',
-    url: 'https://edge02.cdn.bitflip.ee:8888/RETRO',
-    logo: 'https://retrofm.ee/images/retro-logo.svg',
+    url: 'https://stream.skymedia.ee/live/RETRO',
+    logo: 'https://sky.ee/storage/radio-stations/2026/03/Station-Icon-1024x1024-1.png',
     color: '#8E44AD'
   },
   'power': {
     name: 'Power Hit Radio',
     url: 'https://ice.leviracloud.eu/phr96-aac',
-    logo: 'https://power.ee/templates/power/img/power_logo.png',
+    logo: 'https://raadiod.tv3.ee/wp-content/themes/tv3-raadiod/assets/favicons/power/apple-touch-icon-144x144.png',
     color: '#E74C3C'
   },
   'rock': {
     name: 'Rock FM',
-    url: 'https://edge03.cdn.bitflip.ee:8888/rck?_i=c1283824',
-    logo: 'https://rockfm.ee/images/rockfm-logo.svg',
+    url: 'https://stream.skymedia.ee/live/rck',
+    logo: 'https://sky.ee/storage/radio-stations/2025/12/Rock-FM.png',
     color: '#2C3E50'
   },
   'starfm': {
     name: 'Star FM',
     url: 'https://ice.leviracloud.eu/star320-mp3',
-    logo: 'https://starfm.ee/templates/star/img/star_logo.png',
+    logo: 'https://raadiod.tv3.ee/wp-content/themes/tv3-raadiod/assets/favicons/star-fm/apple-touch-icon-144x144.png',
     color: '#F1C40F'
   },
   'vomba': {
     name: 'Võmba FM',
     url: 'https://c4.radioboss.fm:18123/stream',
-    logo: 'https://vombafm.ee/wp-content/uploads/2021/05/vomba_logo.png',
+    logo: null,
     color: '#000000'
   },
 };
 
-function getFinalStream(url, maxRedirects = 5) {
+// Addresses that no longer work but may still be saved in favorites or history.
+const retiredStreams = new Map([
+  ['https://le08.euddn.net/79b78be4e1816bef40e0908f8c2f9a90155ae56b748c3dee2332caf36204d6af17dafbf788e38cb194b274ef1ef30b1815488419930462f9f93e00cb86934efd0072e2bb0505b74ab2511be0f27b9f12799c1aa7fd6d95f6a3bb8d4aa6c275bb39807245e30e6e9747be619be448c339b1495016e93a3b26a4f5628f306d58b48a5785392db6862191c8cf94f3b45b5c8d0bf9463478531d7773a8530139623a7896af20acd286504dc8003ad43c5b58/kuku_low.mp3', 'kuku'],
+  ['https://le08.euddn.net/c1ea79029e3f6c126ea59b8e54d9eddec0b9a60e889060bffcfd373a5ee3afc81881f30782fd3d0580e7c0941c6a08d63dba1f5696e01048627e537db0661918a6103996b249df90ecae951f9341b2332893afe0dd1e1d62e12ac0e236276b1d593228e98f8e06dc91d712e9d490731010509ea4599b4fda7a86ea6d03c00a5d003f27b47c34ed2b075382cfd37c11621acd489749d4018c3db1d9fcb8b3e907c3dfe681832423d540786f3bd4173248/elmar_low.mp3', 'elmar'],
+  ['https://edge03.cdn.bitflip.ee:8888/SKYPLUS?_i=c1283824', 'skyplus'],
+  ['https://edge02.cdn.bitflip.ee:8888/RETRO', 'retro'],
+  ['https://edge03.cdn.bitflip.ee:8888/rck?_i=c1283824', 'rock'],
+]);
+
+const MAX_STREAM_ATTEMPTS = 3;
+const FALLBACK_CONNECT_TIMEOUT_MS = 5_000;
+
+// Addresses to try for a station, in order. Directories list many mirrors of one
+// server, so only one address per domain is tried.
+function getStreamUrls(station) {
+  const replacement = radioChannels[retiredStreams.get(station.url)];
+  if (replacement) return [replacement.url];
+
+  const urls = [];
+  const domains = new Set();
+  for (const url of [station.url, ...(station.fallbackUrls || [])]) {
+    let domain;
+    try {
+      domain = new URL(url).hostname.split('.').slice(-2).join('.');
+    } catch (_) {
+      continue;
+    }
+    if (domains.has(domain)) continue;
+    domains.add(domain);
+    urls.push(url);
+  }
+  return urls.slice(0, MAX_STREAM_ATTEMPTS);
+}
+
+// Stations shown in Now Playing messages, so a message's buttons always act on
+// the station in that message and not on whatever is playing at the moment.
+const MAX_KNOWN_STATIONS = 500;
+const knownStations = new Map();
+
+function rememberStation(station) {
+  const id = getStationId(station.url);
+  knownStations.delete(id);
+  knownStations.set(id, { ...station });
+  if (knownStations.size > MAX_KNOWN_STATIONS) knownStations.delete(knownStations.keys().next().value);
+  return id;
+}
+
+function findKnownStation({ stationId, name }) {
+  if (knownStations.has(stationId)) return knownStations.get(stationId);
+  return Object.values(radioChannels).find((station) => (stationId
+    ? getStationId(station.url) === stationId
+    : station.name === name)) || null;
+}
+
+function getFinalStream(url, maxRedirects = 5, timeoutMs = RADIO_CONNECT_TIMEOUT_MS) {
   return new Promise((resolve, reject) => {
     const u = new URL(url);
     const client = u.protocol === "https:" ? https : http;
@@ -117,7 +173,7 @@ function getFinalStream(url, maxRedirects = 5) {
         ) {
           res.destroy();
           const redirectUrl = new URL(res.headers.location, u).toString();
-          return resolve(getFinalStream(redirectUrl, maxRedirects - 1));
+          return resolve(getFinalStream(redirectUrl, maxRedirects - 1, timeoutMs));
         }
 
         if (res.statusCode === 200) {
@@ -131,10 +187,10 @@ function getFinalStream(url, maxRedirects = 5) {
       }
     );
 
-    if (Number.isFinite(RADIO_CONNECT_TIMEOUT_MS) && RADIO_CONNECT_TIMEOUT_MS > 0) {
+    if (Number.isFinite(timeoutMs) && timeoutMs > 0) {
       responseTimeoutId = setTimeout(() => {
-        req.destroy(new Error(`Radio stream response timed out after ${RADIO_CONNECT_TIMEOUT_MS}ms`));
-      }, RADIO_CONNECT_TIMEOUT_MS);
+        req.destroy(new Error(`Radio stream response timed out after ${timeoutMs}ms`));
+      }, timeoutMs);
     }
 
     req.on("error", (error) => {
@@ -148,7 +204,22 @@ function getFinalStream(url, maxRedirects = 5) {
   });
 }
 
-async function createRadioResource(streamUrl) {
+async function openStation(station) {
+  const urls = getStreamUrls(station);
+  let lastError = new Error('Station has no valid stream address');
+  for (const [index, url] of urls.entries()) {
+    const isLast = index === urls.length - 1;
+    try {
+      return await createRadioResource(url, isLast ? RADIO_CONNECT_TIMEOUT_MS : FALLBACK_CONNECT_TIMEOUT_MS);
+    } catch (error) {
+      lastError = error;
+      if (!isLast) console.warn(`[Radio] ${station.name}: ${error.message}; trying the next address`);
+    }
+  }
+  throw lastError;
+}
+
+async function createRadioResource(streamUrl, timeoutMs = RADIO_CONNECT_TIMEOUT_MS) {
   // Passing a URL to createAudioResource makes @discordjs/voice use FFmpeg.
   // HLS playlists must be opened this way so FFmpeg follows their media segments.
   if (isHlsStream(streamUrl)) {
@@ -156,7 +227,7 @@ async function createRadioResource(streamUrl) {
     return createAudioResource(streamUrl);
   }
 
-  const response = await getFinalStream(streamUrl);
+  const response = await getFinalStream(streamUrl, 5, timeoutMs);
   const finalUrl = response.finalUrl || streamUrl;
   const contentType = response.headers['content-type'] || '';
 
@@ -197,7 +268,7 @@ async function resumeRadioStream(guildId, guildStates, options = {}) {
 
   try {
     console.log(`[Radio] Reopening ${channelInfo.name} for guild ${guildId}`);
-    const resource = await createRadioResource(channelInfo.url);
+    const resource = await openStation(channelInfo);
 
     if (guildStates.get(guildId) !== state ||
         (expectedPlaybackGeneration !== null &&
@@ -222,10 +293,77 @@ async function resumeRadioStream(guildId, guildStates, options = {}) {
   }
 }
 
+// Buttons for messages about a station that could not be played.
+function buildFailureControls(station) {
+  return new ActionRowBuilder().addComponents(
+    new ButtonBuilder()
+      .setCustomId(`radio_retry:${rememberStation(station)}`)
+      .setLabel('Proovi uuesti')
+      .setStyle(ButtonStyle.Primary),
+    new ButtonBuilder()
+      .setCustomId('radio_pick_other')
+      .setLabel('Vali muu jaam')
+      .setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder()
+      .setCustomId('radio_stop_this')
+      .setLabel('Peata')
+      .setStyle(ButtonStyle.Danger)
+  );
+}
+
 // channelOrKey can be:
 //  - string: key in radioChannels
 //  - object: { name, url } from FMStream
-async function playRadioStream(interaction, channelOrKey, guildStates) {
+//
+// Every start goes through the pool so a voice channel keeps a single radio.
+// If another bot already plays there, that bot changes station instead.
+async function playRadioStream(interaction, channelOrKey, guildStates, options = {}) {
+  const voiceChannel = interaction.member?.voice?.channel;
+  const channelInfo = typeof channelOrKey === 'string' ? radioChannels[channelOrKey] : channelOrKey;
+  if (options.routed || !pool.isPooled() || !voiceChannel || !channelInfo?.url) {
+    return startRadioStream(interaction, channelOrKey, guildStates);
+  }
+
+  const notify = (content) => interaction.followUp({ content, ephemeral: true }).catch(() => {});
+  let route;
+  try {
+    route = await pool.play({
+      guildId: interaction.guildId,
+      voiceChannelId: voiceChannel.id,
+      textChannelId: interaction.channel?.id || null,
+      userId: interaction.user?.id || null,
+      source: 'discord',
+      station: {
+        name: channelInfo.name,
+        url: channelInfo.url,
+        fallbackUrls: channelInfo.fallbackUrls || [],
+        logo: channelInfo.logo || null,
+        color: channelInfo.color || null,
+      },
+    });
+  } catch (error) {
+    console.error(`[Radio] Could not route playback for guild ${interaction.guildId}:`, error);
+    await notify('Raadio käivitamine ebaõnnestus. Proovi uuesti.');
+    return;
+  }
+
+  if (route.noFreeBot) {
+    await notify('Kõik raadiobotid on selles serveris juba kasutusel. Peata üks neist või proovi hiljem.');
+    return;
+  }
+  if (route.forwarded) {
+    await notify(`Häälestan kanalile **${channelInfo.name}** (${route.botName}).`);
+    return;
+  }
+
+  try {
+    await startRadioStream(interaction, channelOrKey, guildStates);
+  } finally {
+    pool.release(route.leaseId);
+  }
+}
+
+async function startRadioStream(interaction, channelOrKey, guildStates) {
   const voiceChannel = interaction.member?.voice?.channel;
   if (!voiceChannel) {
     try {
@@ -294,6 +432,10 @@ async function playRadioStream(interaction, channelOrKey, guildStates) {
   state.lastPlayedRadioKey = channelKey || null;
   state.lastPlayedRadioInfo = { ...channelInfo };
   state.radioPlaybackGeneration = (state.radioPlaybackGeneration || 0) + 1;
+  const playbackGeneration = state.radioPlaybackGeneration;
+  // False once the radio was stopped or a newer station was picked meanwhile.
+  const isCurrent = () => guildStates.get(guildId) === state &&
+    state.radioPlaybackGeneration === playbackGeneration;
   state.radioResumePromise = null;
   state.radioFailureCount = 0;
   state.radioStartedAt = null;
@@ -307,7 +449,8 @@ async function playRadioStream(interaction, channelOrKey, guildStates) {
   // Delete previous now-playing message
   if (state.nowPlayingRadioMsgId && state.textChannel) {
     try {
-      const previousMessage = await state.textChannel.messages.fetch(state.nowPlayingRadioMsgId);
+      const messageChannel = state.nowPlayingRadioChannel || state.textChannel;
+      const previousMessage = await messageChannel.messages.fetch(state.nowPlayingRadioMsgId);
       if (previousMessage) await previousMessage.delete();
       console.log(`[Radio] Deleted previous Now Playing message ${state.nowPlayingRadioMsgId} for guild ${guildId}`);
     } catch (error) {
@@ -318,6 +461,8 @@ async function playRadioStream(interaction, channelOrKey, guildStates) {
       state.nowPlayingRadioMsgId = null;
     }
   }
+
+  if (!isCurrent()) return;
 
   // Voice connection
   try {
@@ -342,6 +487,7 @@ async function playRadioStream(interaction, channelOrKey, guildStates) {
     }
     await entersState(state.connection, VoiceConnectionStatus.Ready, 20_000);
   } catch (err) {
+    if (guildStates.get(guildId) !== state) return; // stopped while connecting
     console.error(`[Radio] Error joining/connecting to voice channel for guild ${guildId}:`, err);
     if (state.connection && state.connection.state.status !== VoiceConnectionStatus.Destroyed) {
       state.connection.destroy();
@@ -356,6 +502,8 @@ async function playRadioStream(interaction, channelOrKey, guildStates) {
     } catch { }
     return;
   }
+
+  if (!isCurrent()) return;
 
   // Player
   if (state.player && state.currentSourceType && state.currentSourceType !== 'radio') {
@@ -379,15 +527,20 @@ async function playRadioStream(interaction, channelOrKey, guildStates) {
 
   let sentMessage;
   try {
-    const favoriteRow = new ActionRowBuilder().addComponents(
+    const stationId = rememberStation(channelInfo);
+    const controlRow = new ActionRowBuilder().addComponents(
       new ButtonBuilder()
-        .setCustomId('radio_favorite_add')
+        .setCustomId(`radio_favorite_add:${stationId}`)
         .setLabel('Lisa lemmikuks')
         .setStyle(ButtonStyle.Success),
       new ButtonBuilder()
-        .setCustomId('radio_favorite_remove')
+        .setCustomId(`radio_favorite_remove:${stationId}`)
         .setLabel('Eemalda lemmikutest')
-        .setStyle(ButtonStyle.Secondary)
+        .setStyle(ButtonStyle.Secondary),
+      new ButtonBuilder()
+        .setCustomId('radio_stop_this')
+        .setLabel('Peata')
+        .setStyle(ButtonStyle.Danger)
     );
     const playEmbed = new EmbedBuilder()
       .setColor(channelInfo.color || Math.floor(Math.random() * 0xFFFFFF))
@@ -396,8 +549,13 @@ async function playRadioStream(interaction, channelOrKey, guildStates) {
       .setThumbnail(channelInfo.logo || null)
       .setFooter({ text: `Häälekanal: ${voiceChannel.name}` });
 
-    sentMessage = await state.textChannel.send({ embeds: [playEmbed], components: [favoriteRow] });
+    sentMessage = await state.textChannel.send({ embeds: [playEmbed], components: [controlRow] });
+    if (!isCurrent()) {
+      await sentMessage.delete().catch(() => {});
+      return;
+    }
     state.nowPlayingRadioMsgId = sentMessage.id;
+    state.nowPlayingRadioChannel = sentMessage.channel;
 
     interaction.followUp?.({
       content: `Häälestan kanalile **${channelInfo.name}**.`,
@@ -405,7 +563,12 @@ async function playRadioStream(interaction, channelOrKey, guildStates) {
     }).catch(() => { });
 
     try {
-      const resource = await createRadioResource(streamUrl);
+      const resource = await openStation(channelInfo);
+      if (!isCurrent()) {
+        resource.playStream?.destroy();
+        await sentMessage.delete().catch(() => {});
+        return;
+      }
 
       state.player.play(resource);
 
@@ -430,15 +593,24 @@ async function playRadioStream(interaction, channelOrKey, guildStates) {
       sentMessage.edit({ embeds: [playEmbed] }).catch(console.error);
 
     } catch (err) {
+      if (!isCurrent()) {
+        await sentMessage.delete().catch(() => {});
+        return;
+      }
       console.error(`[Radio] Stream error for ${streamUrl}:`, err.message);
 
       playEmbed
-        .setTitle('Viga Raadio Striimiga')
-        .setDescription(`Ei saanud ühendust kanaliga **${channelInfo.name}**.`);
-      sentMessage.edit({ embeds: [playEmbed] }).catch(console.error);
+        .setTitle('Jaam ei vasta')
+        .setDescription(`Ei saanud ühendust kanaliga **${channelInfo.name}**. Proovi uuesti või vali muu jaam.`);
+      sentMessage.edit({
+        embeds: [playEmbed],
+        components: [buildFailureControls(channelInfo)],
+      }).catch(console.error);
 
+      // The previous station must not keep playing under the failed one's message.
+      // The message id is kept so the next start or stop removes the message.
       state.currentSourceType = null;
-      state.nowPlayingRadioMsgId = null;
+      state.player.stop(true);
     }
 
 
@@ -520,6 +692,9 @@ function disableComponents(components) {
 
 module.exports = {
   radioChannels,
+  buildFailureControls,
+  findKnownStation,
+  getStreamUrls,
   isHlsStream,
   playRadioStream,
   resumeRadioStream,
