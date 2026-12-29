@@ -91,7 +91,12 @@ async function showMainModeMenu(channel, interaction = null) {
     }
   }
 
+  // One public menu per channel: a new one replaces the old one.
+  const previous = menuMessages.get(channel.id);
   const message = await channel.send(buildMainMenu());
+  if (previous) {
+    channel.messages.fetch(previous.id).then((old) => old.delete()).catch(() => {});
+  }
 
   menuMessages.set(channel.id, {
     id: message.id,

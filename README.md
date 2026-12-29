@@ -11,6 +11,7 @@ TOKEN_3="" # Third Discord bot token
 SPOTIFY_CLIENT_ID=
 SPOTIFY_CLIENT_SECRET=
 ANNOUNCEMENT_INTERVAL_MS=1800000 # time in milliseconds (3600000 for 1 hour)
+ANNOUNCEMENT_RADIO_VOLUME=0.08 # radio volume under an ad: 0 = silent, 1 = normal
 RADIO_RESUME_MAX_ATTEMPTS=3 # stop after this many consecutive stream failures
 RADIO_RESUME_RETRY_BASE_MS=1000 # exponential retry delay: 1s, 2s, 4s
 RADIO_RESUME_RETRY_MAX_MS=30000 # maximum delay between stream retries
@@ -54,12 +55,21 @@ searches right away. **Vaheta jaama** on a Now Playing message also opens the me
 A voice channel only ever has one radio. If a bot already plays in your channel,
 any menu or `/radio` command, from any of the bots, changes that bot's station.
 
+The Now Playing message shows the current title for stations that send one. Menus
+only you can see close once the station starts.
+
 `!stop`, `/stop` and the **Peata Esitus** button stop every bot in your voice channel. The
 **Peata** button on a Now Playing message stops the bot that posted it.
 
 Each bot can occupy one voice channel in a server, allowing up to three voice
 channels in that server at the same time. A bot that is already active in one
 channel cannot be reused in another channel until it is stopped.
+
+## Ads
+
+Sound files in `audio/announcements` play at random every `ANNOUNCEMENT_INTERVAL_MS`,
+aligned to the clock, or with `!reklaam`. The radio fades down, keeps playing
+quietly under the ad and fades back up.
 
 ## Favorites
 

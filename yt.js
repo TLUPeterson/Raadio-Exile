@@ -134,8 +134,6 @@ function getOrCreateState(message, guildStates) {
       lastPlayedRadioInfo: null,
       nowPlayingRadioMsgId: null,
       announcementIntervalId: null,
-      isAnnouncementPlaying: false,
-      resumeRadioAfterAnnouncement: false,
       currentYtDlpProcess: null,
     };
     guildStates.set(guildId, state);

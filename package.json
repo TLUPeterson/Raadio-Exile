@@ -4,7 +4,7 @@
     "start": "node multiBot.js",
     "start:single": "node eksiilsus.js",
     "test": "node --test",
-    "check": "node --check multiBot.js && node --check playbackCoordinator.js && node --check poolClient.js && node --check eksiilsus.js && node --check dashboard.js && node --check favorites.js && node --check history.js && node --check radio.js && node --check radioDynamic.js && node --check yt.js && node --check spotify.js && node --check ui.js && node --check web/app.js"
+    "check": "node --check multiBot.js && node --check playbackCoordinator.js && node --check poolClient.js && node --check icyMetadata.js && node --check adMixer.js && node --check eksiilsus.js && node --check dashboard.js && node --check favorites.js && node --check history.js && node --check radio.js && node --check radioDynamic.js && node --check yt.js && node --check spotify.js && node --check ui.js && node --check web/app.js"
   },
   "pkg": {
     "scripts": [

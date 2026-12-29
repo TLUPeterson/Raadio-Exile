@@ -133,8 +133,6 @@ function getOrCreateState(interaction, guildStates) {
       lastPlayedRadioKey: null,
       lastPlayedRadioInfo: null,
       announcementIntervalId: null,
-      isAnnouncementPlaying: false,
-      resumeRadioAfterAnnouncement: false,
     };
     guildStates.set(interaction.guildId, state);
   }
@@ -350,11 +348,6 @@ async function playRandomWorld(interaction, guildStates) {
       ephemeral: true,
     });
   }
-
-  await interaction.followUp({
-    content: `Juhuslik jaam: **${getStationName(station)}** (${station.country || 'riik teadmata'})`,
-    ephemeral: true,
-  }).catch(() => {});
 
   await radio.playRadioStream(
     interaction,

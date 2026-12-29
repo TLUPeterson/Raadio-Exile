@@ -4,20 +4,17 @@ const { installLogger } = require('./logger');
 installLogger();
 
 const {
-  Client, GatewayIntentBits, Events, ActionRowBuilder, ButtonBuilder, ButtonStyle,
+  ActivityType, Client, GatewayIntentBits, Events, ActionRowBuilder, ButtonBuilder, ButtonStyle,
   StringSelectMenuBuilder, StringSelectMenuOptionBuilder, Collection
 } = require('discord.js');
 const {
   getVoiceConnection,
   VoiceConnectionStatus,
   AudioPlayerStatus,
-  StreamType,
-  createAudioResource,
   entersState
 } = require('@discordjs/voice');
 const fs = require('fs');
 const path = require('path');
-const prism = require('prism-media');
 
 const pool = require('./poolClient');
 const radio = require('./radio');
@@ -67,6 +64,9 @@ const client = new Client({
     GatewayIntentBits.GuildVoiceStates,
     GatewayIntentBits.MessageContent,
   ],
+  presence: {
+    activities: [{ name: 'abi', type: ActivityType.Custom, state: '/radio – vali jaam · /abi – abi' }],
+  },
 });
 
 const prefix = process.env.PREFIX || '!';
@@ -102,6 +102,7 @@ const RADIO_RESUME_RETRY_MAX_MS = Number.isFinite(parsedRadioRetryMaxMs)
   ? Math.max(RADIO_RESUME_RETRY_BASE_MS, parsedRadioRetryMaxMs)
   : 30_000;
 
+const STOP_NOTE_MS = 5_000;
 const UNEXPECTED_ERROR_TEXT = 'Midagi läks valesti. Proovi uuesti.';
 const FAVORITES_COMMANDS = new Set([
   'favourites', 'favorites', 'favourite', 'favorite', 'fav', 'favs', 'lemmikud', 'lemmik',
@@ -267,13 +268,7 @@ async function handleDashboardCommand(command) {
   if (command.operation === 'stop') {
     const state = guildStates.get(guild.id);
     if (!state) throw new Error('This bot has no active session in that server.');
-    await stopPlayback(guild.id, guildStates, {
-      channel: state.textChannel,
-      deferred: true,
-      replied: false,
-      isCommand: () => true,
-      editReply: async () => {},
-    });
+    await stopPlayback(guild.id, guildStates);
     return { ok: true, instanceNumber: botInstanceNumber };
   }
 
@@ -501,14 +496,7 @@ async function handleMessage(message) {
     const reservation = await reserveVoiceChannel(message);
     if (!reservation) return;
 
-    const stateForYt = guildStates.get(guildId);
-    if (stateForYt && stateForYt.nowPlayingRadioMsgId && stateForYt.textChannel) {
-      try {
-        const msg = await (stateForYt.nowPlayingRadioChannel || stateForYt.textChannel).messages.fetch(stateForYt.nowPlayingRadioMsgId);
-        await msg.delete();
-      } catch (e) { }
-      stateForYt.nowPlayingRadioMsgId = null;
-    }
+    await radio.deleteNowPlayingMessage(guildStates.get(guildId));
 
     try {
       await youtube.playYouTube(message, args, guildStates);
@@ -542,8 +530,7 @@ async function handleMessage(message) {
   if (command === 'stop' || command === 'leave') {
     // Mentioning a bot stops that bot. The plain command stops every bot in the
     // caller's voice channel, however it was started.
-    if (isDirectMention || !pool.isPooled()) await stopPlayback(guildId, guildStates, message);
-    else await message.reply(await stopVoiceChannel(message.member, message.author.id));
+    await handleStop(message, { onlyThisBot: isDirectMention });
     return;
   }
 
@@ -560,9 +547,8 @@ async function handleMessage(message) {
       return;
     }
 
-    const played = await playAnnouncementClip(guildId, guildStates, { force: true });
-    if (played) {
-    } else {
+    const played = await playAnnouncementClip(guildId, guildStates);
+    if (!played) {
       const files = getAnnouncementFiles();
       if (files.length === 0) {
         await message.reply('Kaustas `audio/announcements` ei ole ühtegi toetatud helifaili.');
@@ -644,12 +630,7 @@ async function handleInteraction(interaction) {
   }
 
   if (interaction.isChatInputCommand() && interaction.commandName === 'stop') {
-    if (pool.isPooled()) {
-      await interaction.deferReply();
-      await interaction.editReply(await stopVoiceChannel(interaction.member, interaction.user.id));
-    } else {
-      await stopPlayback(guildId, guildStates, interaction);
-    }
+    await handleStop(interaction);
     return;
   }
 
@@ -708,9 +689,6 @@ async function handleInteraction(interaction) {
       if (mode === 'random_world') {
         await playRandomWorld(interaction, guildStates);
         attachListeners(guildId);
-
-        // A private menu stays usable, so only the public one is posted again.
-        if (!interaction.message.flags?.has(64)) await showMainModeMenu(interaction.channel);
         return;
       }
 
@@ -854,18 +832,14 @@ async function handleInteraction(interaction) {
 
     // Stop button on a Now Playing message: stops the bot that posted it.
     if (id === 'radio_stop_this') {
-      await stopPlayback(guildId, guildStates, interaction);
+      await handleStop(interaction, { onlyThisBot: true });
+      await interaction.message.delete().catch(() => {});
       return;
     }
 
     // Stop button on the station menu: another bot may be playing the radio.
     if (id === 'radio_stop') {
-      if (pool.isPooled()) {
-        await interaction.deferReply();
-        await interaction.editReply(await stopVoiceChannel(interaction.member, interaction.user.id));
-      } else {
-        await stopPlayback(guildId, guildStates, interaction);
-      }
+      await handleStop(interaction);
       // PERSISTENCE: Do NOT disable components. Let user play again.
       // try {
       //   await interaction.message.edit({
@@ -952,20 +926,49 @@ async function reserveVoiceChannel(message) {
   return { release: () => pool.release(reservation.leaseId) };
 }
 
+// A successful stop adds no lasting message: the Now Playing message disappears,
+// `!stop` gets a check mark and /stop a private note that removes itself.
+async function handleStop(context, { onlyThisBot = false } = {}) {
+  const isMessage = typeof context.react === 'function';
+  if (!isMessage) {
+    if (context.isButton()) await context.deferUpdate();
+    else await context.deferReply({ flags: 64 });
+  }
+
+  const { stopped, text } = onlyThisBot || !pool.isPooled()
+    ? await stopPlayback(context.guild.id, guildStates)
+    : await stopVoiceChannel(context.member, (context.user || context.author).id);
+
+  if (isMessage) {
+    if (stopped) await context.react('✅').catch(() => context.reply(text));
+    else await context.reply(text);
+  } else if (context.isButton()) {
+    if (!stopped) await context.followUp({ content: text, flags: 64 });
+  } else {
+    await context.editReply(text);
+    if (stopped) setTimeout(() => context.deleteReply().catch(() => {}), STOP_NOTE_MS).unref();
+  }
+}
+
 async function stopVoiceChannel(member, userId) {
   try {
     const result = await pool.stop(member.guild.id, member.voice?.channelId || null, userId);
-    if (result.failed) return 'Raadio peatamine ebaõnnestus. Proovi uuesti.';
-    if (result.stopped > 1) return `Peatasin ${result.stopped} raadiobotti.`;
-    if (result.stopped === 1) return 'Taasesitus peatatud ja ühendus katkestatud.';
+    if (result.failed) return { stopped: false, text: 'Raadio peatamine ebaõnnestus. Proovi uuesti.' };
+    if (result.stopped > 1) return { stopped: true, text: `Peatasin ${result.stopped} raadiobotti.` };
+    if (result.stopped === 1) return { stopped: true, text: 'Raadio peatatud.' };
     if (result.reason === 'multiple-channels') {
-      return 'Raadio mängib mitmes häälekanalis. Liitu kanaliga, mida soovid peatada, ja proovi uuesti.';
+      return {
+        stopped: false,
+        text: 'Raadio mängib mitmes häälekanalis. Liitu kanaliga, mida soovid peatada, ja proovi uuesti.',
+      };
     }
-    if (result.reason === 'other-channel') return 'Sinu häälekanalis ei mängi ükski raadiobot.';
-    return 'Midagi polnud mängimas.';
+    if (result.reason === 'other-channel') {
+      return { stopped: false, text: 'Sinu häälekanalis ei mängi ükski raadiobot.' };
+    }
+    return { stopped: false, text: 'Midagi polnud mängimas.' };
   } catch (error) {
     console.error(`[Stop] Pool stop failed for guild ${member.guild.id}:`, error);
-    return 'Raadio peatamine ebaõnnestus. Proovi uuesti.';
+    return { stopped: false, text: 'Raadio peatamine ebaõnnestus. Proovi uuesti.' };
   }
 }
 
@@ -1018,9 +1021,7 @@ function isConnectionActive(connection) {
 
 function isPlayerActive(player, currentSourceType) {
   if (!player) return false;
-  if (currentSourceType === 'radio' || currentSourceType === 'announcement') {
-    return true;
-  }
+  if (currentSourceType === 'radio') return true;
 
   return player.state.status !== AudioPlayerStatus.Idle;
 }
@@ -1032,8 +1033,6 @@ function isGuildStateDisposable(state) {
   if (state.announcementIntervalId) return false;
   if (state.timeoutId) return false;
   if (state.emptyChannelTimeoutId) return false;
-  if (state.isAnnouncementPlaying) return false;
-  if (state.resumeRadioAfterAnnouncement) return false;
   if (state.queue?.length) return false;
   if (state.currentSourceType) return false;
   // Station lists stay usable while another bot plays the picks.
@@ -1129,13 +1128,6 @@ function clearAnnouncementScheduler(state) {
   }
 }
 
-function clearAnnouncementWatchdog(state) {
-  if (state?.announcementWatchdogId) {
-    clearTimeout(state.announcementWatchdogId);
-    state.announcementWatchdogId = null;
-  }
-}
-
 function clearRadioRecovery(state) {
   if (state?.radioRecoveryTimer) {
     clearTimeout(state.radioRecoveryTimer);
@@ -1199,6 +1191,7 @@ function recoverRadioOrStartInactivityTimer(guildId, states, reason, options = {
       `[Radio Recovery] Guild ${guildId}: circuit breaker opened after ${RADIO_RESUME_MAX_ATTEMPTS} retries`
     );
     state.currentSourceType = null;
+    radio.deleteNowPlayingMessage(state);
     if (state.radioFailureNoticeGeneration !== state.radioPlaybackGeneration) {
       state.radioFailureNoticeGeneration = state.radioPlaybackGeneration;
       state.textChannel?.send(
@@ -1286,175 +1279,58 @@ function ensureAnnouncementScheduler(guildId, states) {
   scheduleNextAnnouncement(guildId, states);
 }
 
-async function playAnnouncementClip(guildId, states, options = {}) {
-  const { force = false } = options;
+// The radio keeps playing quietly under the clip.
+async function playAnnouncementClip(guildId, states) {
   const state = states.get(guildId);
-  if (!state) return false;
-  if (state.isAnnouncementPlaying) return false;
-  if (!force && state.currentSourceType !== 'radio') return false;
-  if (!state.connection || state.connection.state.status === VoiceConnectionStatus.Destroyed) return false;
-  if (!state.player) return false;
+  if (state?.currentSourceType !== 'radio') return false;
 
   const files = getAnnouncementFiles();
   if (files.length === 0) return false;
 
   const filePath = files[Math.floor(Math.random() * files.length)];
   const fileName = path.basename(filePath);
-  const ffmpegStream = new prism.FFmpeg({
-    args: [
-      '-analyzeduration', '0',
-      '-loglevel', '0',
-      '-i', filePath,
-      '-map_metadata', '-1',
-      '-c:a', 'libopus',
-      '-ar', '48000',
-      '-ac', '2',
-      '-f', 'ogg',
-    ],
+  const started = await radio.playAdOverRadio(state, filePath, ANNOUNCEMENT_MAX_DURATION_MS, () => {
+    console.log(`[Announcements] Finished ${fileName} for guild ${guildId}`);
   });
-  const resource = createAudioResource(ffmpegStream, { inputType: StreamType.OggOpus });
-
-  state.isAnnouncementPlaying = true;
-  state.resumeRadioAfterAnnouncement = state.currentSourceType === 'radio' &&
-    Boolean(state.lastPlayedRadioInfo || state.lastPlayedRadioKey);
-  state.currentSourceType = 'announcement';
-  clearTimeout(state.timeoutId);
-  clearAnnouncementWatchdog(state);
-
-  console.log(`[Announcements] Starting ${fileName} for guild ${guildId}`);
-  state.player.play(resource);
-  state.announcementWatchdogId = setTimeout(() => {
-    const currentState = states.get(guildId);
-    if (!currentState ||
-        currentState.currentSourceType !== 'announcement' ||
-        !currentState.isAnnouncementPlaying) {
-      return;
-    }
-
-    console.error(
-      `[Announcements] Watchdog stopped ${fileName} after ${ANNOUNCEMENT_MAX_DURATION_MS}ms ` +
-      `(guild ${guildId})`
-    );
-    currentState.player?.stop(true);
-  }, ANNOUNCEMENT_MAX_DURATION_MS);
-  return true;
+  console.log(`[Announcements] ${started ? 'Starting' : 'Could not play'} ${fileName} for guild ${guildId}`);
+  return started;
 }
 
 // ----------------------------------------------------------------------
-// STOP PLAYBACK  (unchanged from your original)
+// STOP PLAYBACK
 // ----------------------------------------------------------------------
 
-async function stopPlayback(guildId, states, context) {
+async function stopPlayback(guildId, states) {
   const state = states.get(guildId);
-  let replyContent = 'Midagi polnud mängimas.';
-  let useEphemeral = false;
-
-  const isInteraction = context?.isButton?.() ||
-    context?.isCommand?.() ||
-    context?.isContextMenuCommand?.() ||
-    context?.isStringSelectMenu?.();
-
-  const replyChannel = context?.channel;
-
-  if (isInteraction && !context.deferred && !context.replied) {
-    await context.deferReply({ ephemeral: false }).catch(console.error);
-    useEphemeral = false;
-  } else if (isInteraction) {
-    useEphemeral = context.ephemeral ?? false;
-  }
-
-  const nowPlayingChannel = state?.nowPlayingRadioChannel || replyChannel;
-  if (state && state.nowPlayingRadioMsgId && nowPlayingChannel) {
-    try {
-      const msgToDelete = await nowPlayingChannel.messages.fetch(state.nowPlayingRadioMsgId);
-      await msgToDelete.delete();
-      console.log(`[Stop] Deleted Now Playing radio message ${state.nowPlayingRadioMsgId}`);
-      state.nowPlayingRadioMsgId = null;
-    } catch (error) {
-      if (error.code !== 10008) {
-        console.warn(`[Stop] Could not delete Now Playing radio message ${state.nowPlayingRadioMsgId}:`, error.message);
-      }
-      state.nowPlayingRadioMsgId = null;
-    }
-  }
-
-  if (state) {
-    // Cancels a station that is still connecting or loading.
-    state.radioPlaybackGeneration = (state.radioPlaybackGeneration || 0) + 1;
-    clearAnnouncementScheduler(state);
-    clearAnnouncementWatchdog(state);
-    clearRadioRecovery(state);
-    clearTimeout(state.timeoutId);
-    clearEmptyChannelTimeout(state);
-    state.isAnnouncementPlaying = false;
-    state.resumeRadioAfterAnnouncement = false;
-    state.currentSourceType = null;
-    let playerStopped = false;
-    if (state.player) {
-      if (state.player.state.status !== AudioPlayerStatus.Idle) {
-        state.player.stop(true);
-        console.log(`[Stop] Stopped player for guild ${guildId}`);
-        playerStopped = true;
-      }
-    }
-
-    let connectionDestroyed = false;
-    if (state.connection) {
-      if (state.connection.state.status !== VoiceConnectionStatus.Destroyed) {
-        state.connection.destroy();
-        console.log(`[Stop] Destroyed connection for guild ${guildId}`);
-        connectionDestroyed = true;
-      } else {
-        states.delete(guildId);
-        console.log(`[Stop] Removed lingering state for already destroyed connection (Guild: ${guildId})`);
-      }
-    } else {
-      states.delete(guildId);
-      console.log(`[Stop] Removed state without connection (Guild: ${guildId})`);
-    }
-
-    clearTimeout(state.timeoutId);
-    if (states.get(guildId) === state) states.delete(guildId);
-
-    if (playerStopped && connectionDestroyed) {
-      replyContent = 'Taasesitus peatatud ja ühendus katkestatud.';
-    } else if (playerStopped) {
-      replyContent = 'Taasesitus peatatud.';
-    } else if (connectionDestroyed) {
-      replyContent = 'Ühendus katkestatud.';
-    } else {
-      replyContent = 'Midagi aktiivset polnud, mida peatada (kuid state leiti ja puhastati).';
-    }
-
-  } else {
+  if (!state) {
     const connection = getVoiceConnection(guildId);
-    if (connection) {
-      connection.destroy();
-      replyContent = 'Ühendus katkestatud (state puudus).';
-      console.log(`[Stop] Destroyed connection without state (Guild: ${guildId})`);
-    } else {
-      replyContent = 'Midagi polnud mängimas ega ühendatud.';
-    }
+    if (!connection) return { stopped: false, text: 'Midagi polnud mängimas.' };
+    connection.destroy();
+    console.log(`[Stop] Destroyed connection without state (Guild: ${guildId})`);
+    return { stopped: true, text: 'Raadio peatatud.' };
   }
 
-  try {
-    if (isInteraction) {
-      if (context.deferred || context.replied) {
-        await context.editReply({ content: replyContent, components: [] });
-      } else {
-        await context.reply({ content: replyContent, ephemeral: useEphemeral });
-      }
-    } else if (replyChannel) {
-      await replyChannel.send(replyContent);
-    }
-  } catch (error) {
-    console.error(`[Stop] Failed to send confirmation reply for guild ${guildId}:`, error);
-    if (replyChannel && !isInteraction) {
-      await replyChannel.send(replyContent + " (Vastus ebaõnnestus)").catch(console.error);
-    }
-  }
+  // Cancels a station that is still connecting or loading.
+  state.radioPlaybackGeneration = (state.radioPlaybackGeneration || 0) + 1;
+  clearAnnouncementScheduler(state);
+  clearRadioRecovery(state);
+  clearTimeout(state.timeoutId);
+  clearEmptyChannelTimeout(state);
+  state.currentSourceType = null;
+
+  const messageDeleted = radio.deleteNowPlayingMessage(state);
+  const wasConnected = isConnectionActive(state.connection);
+  if (state.player && state.player.state.status !== AudioPlayerStatus.Idle) state.player.stop(true);
+  if (wasConnected) state.connection.destroy();
+  clearTimeout(state.timeoutId);
+  if (states.get(guildId) === state) states.delete(guildId);
+  await messageDeleted;
+
+  console.log(`[Stop] Guild ${guildId}: ${wasConnected ? 'stopped and disconnected' : 'nothing was connected'}`);
+  return wasConnected
+    ? { stopped: true, text: 'Raadio peatatud.' }
+    : { stopped: false, text: 'Midagi polnud mängimas.' };
 }
-
 
 function setupGuildPlayerListeners(guildId, states) {
   const state = states.get(guildId);
@@ -1473,18 +1349,6 @@ function setupGuildPlayerListeners(guildId, states) {
     console.log(
       `[Player] Guild ${guildId}: ${endedSourceType || 'unknown'} entered Idle from ${oldState.status}`
     );
-
-    if (endedSourceType === 'announcement') {
-      clearAnnouncementWatchdog(currentState);
-      currentState.isAnnouncementPlaying = false;
-      const shouldResumeRadio = currentState.resumeRadioAfterAnnouncement;
-      currentState.resumeRadioAfterAnnouncement = false;
-
-      if (shouldResumeRadio) {
-        recoverRadioOrStartInactivityTimer(guildId, states, 'announcement ended', { countFailure: false });
-        return;
-      }
-    }
 
     if (endedSourceType === 'radio') {
       recoverRadioOrStartInactivityTimer(guildId, states, 'radio stream ended');
@@ -1514,15 +1378,6 @@ function setupGuildPlayerListeners(guildId, states) {
 
     const failedSourceType = currentState.currentSourceType;
     console.error(`[Player Error] Guild ${guildId} (${failedSourceType || 'unknown'}):`, err);
-
-    if (failedSourceType === 'announcement') {
-      clearAnnouncementWatchdog(currentState);
-      currentState.isAnnouncementPlaying = false;
-      if (currentState.resumeRadioAfterAnnouncement) {
-        recoverRadioOrStartInactivityTimer(guildId, states, 'announcement player error', { countFailure: false });
-        return;
-      }
-    }
 
     if (failedSourceType === 'radio') {
       recoverRadioOrStartInactivityTimer(guildId, states, 'radio player error');
@@ -1579,8 +1434,8 @@ function setupGuildConnectionListeners(guildId, states) {
     if (!current) return;
 
     if (current.player) current.player.stop(true);
+    radio.deleteNowPlayingMessage(current);
     clearAnnouncementScheduler(current);
-    clearAnnouncementWatchdog(current);
     clearRadioRecovery(current);
     clearTimeout(current.timeoutId);
     clearEmptyChannelTimeout(current);
@@ -1615,7 +1470,6 @@ function shutdown(signal) {
   console.log(`${signal}: Cleaning up connections...`);
   guildStates.forEach((state, guildId) => {
     clearAnnouncementScheduler(state);
-    clearAnnouncementWatchdog(state);
     clearRadioRecovery(state);
     clearEmptyChannelTimeout(state);
     if (state.connection && state.connection.state.status !== 'destroyed') {

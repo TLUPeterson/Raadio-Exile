@@ -1,19 +1,27 @@
 // radio.js
 const {
   joinVoiceChannel, createAudioPlayer, createAudioResource,
-  AudioPlayerStatus, VoiceConnectionStatus, entersState
+  AudioPlayerStatus, StreamType, VoiceConnectionStatus, entersState
 } = require('@discordjs/voice');
 const {
   EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle,
-  StringSelectMenuBuilder, StringSelectMenuOptionBuilder, ComponentType
+  StringSelectMenuBuilder, StringSelectMenuOptionBuilder, ComponentType, escapeMarkdown
 } = require('discord.js');
 const https = require('https');
 const http = require('http');
+const { pipeline } = require('stream');
 const { URL } = require('url');
+const prism = require('prism-media');
+const { AdMixer } = require('./adMixer');
+const { IcyMetadataStream, parseTitle } = require('./icyMetadata');
 const pool = require('./poolClient');
 const { getStationId } = require('./favorites');
 
 const RADIO_CONNECT_TIMEOUT_MS = Number(process.env.RADIO_CONNECT_TIMEOUT_MS || 15_000);
+const TITLE_UPDATE_INTERVAL_MS = 15_000;
+// How loud the radio stays under an ad: 0 is silent, 1 is normal.
+const parsedAdRadioVolume = Number.parseFloat(process.env.ANNOUNCEMENT_RADIO_VOLUME);
+const AD_RADIO_VOLUME = parsedAdRadioVolume >= 0 && parsedAdRadioVolume <= 1 ? parsedAdRadioVolume : 0.08;
 const HLS_CONTENT_TYPE_PATTERN = /(?:application|audio)\/(?:vnd\.apple\.mpegurl|x-mpegurl)/i;
 
 function isHlsStream(url, contentType = '') {
@@ -155,6 +163,7 @@ function getFinalStream(url, maxRedirects = 5, timeoutMs = RADIO_CONNECT_TIMEOUT
           "User-Agent":
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36",
           Accept: "*/*",
+          "Icy-MetaData": "1",
           Connection: "keep-alive",
         },
       },
@@ -204,13 +213,17 @@ function getFinalStream(url, maxRedirects = 5, timeoutMs = RADIO_CONNECT_TIMEOUT
   });
 }
 
-async function openStation(station) {
+async function openStation(station, onMetadata) {
   const urls = getStreamUrls(station);
   let lastError = new Error('Station has no valid stream address');
   for (const [index, url] of urls.entries()) {
     const isLast = index === urls.length - 1;
     try {
-      return await createRadioResource(url, isLast ? RADIO_CONNECT_TIMEOUT_MS : FALLBACK_CONNECT_TIMEOUT_MS);
+      return await createRadioResource(
+        url,
+        isLast ? RADIO_CONNECT_TIMEOUT_MS : FALLBACK_CONNECT_TIMEOUT_MS,
+        onMetadata
+      );
     } catch (error) {
       lastError = error;
       if (!isLast) console.warn(`[Radio] ${station.name}: ${error.message}; trying the next address`);
@@ -219,12 +232,11 @@ async function openStation(station) {
   throw lastError;
 }
 
-async function createRadioResource(streamUrl, timeoutMs = RADIO_CONNECT_TIMEOUT_MS) {
-  // Passing a URL to createAudioResource makes @discordjs/voice use FFmpeg.
-  // HLS playlists must be opened this way so FFmpeg follows their media segments.
+async function createRadioResource(streamUrl, timeoutMs, onMetadata = () => {}) {
+  // FFmpeg opens HLS playlists itself so it can follow their media segments.
   if (isHlsStream(streamUrl)) {
     console.log(`[Radio] Opening HLS stream through FFmpeg: ${streamUrl}`);
-    return createAudioResource(streamUrl);
+    return createMixedResource(streamUrl);
   }
 
   const response = await getFinalStream(streamUrl, 5, timeoutMs);
@@ -234,10 +246,62 @@ async function createRadioResource(streamUrl, timeoutMs = RADIO_CONNECT_TIMEOUT_
   if (isHlsStream(finalUrl, contentType)) {
     response.destroy();
     console.log(`[Radio] Detected HLS content; reopening through FFmpeg: ${finalUrl}`);
-    return createAudioResource(finalUrl);
+    return createMixedResource(finalUrl);
   }
 
-  return createAudioResource(response);
+  // Without removing them, the titles would be played as noise.
+  const metadataInterval = Number(response.headers['icy-metaint']);
+  return createMixedResource('-', metadataInterval > 0
+    ? [response, new IcyMetadataStream(metadataInterval, onMetadata)]
+    : [response]);
+}
+
+function createDecoder(input, extraArgs = []) {
+  return new prism.FFmpeg({
+    args: ['-analyzeduration', '0', '-loglevel', '0', '-i', input, ...extraArgs,
+      '-f', 's16le', '-ar', '48000', '-ac', '2'],
+  });
+}
+
+// Every station plays through a mixer, so ads can play over it. `sources` are
+// the streams that feed the decoder when it does not open an address itself.
+function createMixedResource(input, sources = []) {
+  const mixer = new AdMixer(AD_RADIO_VOLUME);
+  // Closes everything together; errors reach the player through `mixer`.
+  pipeline([...sources, createDecoder(input), mixer], () => {});
+  return createAudioResource(mixer, { inputType: StreamType.Raw, metadata: { mixer } });
+}
+
+// Plays an audio file over the current station. The file is decoded first, so
+// a broken one never affects the radio. Resolves to false if it did not start.
+async function playAdOverRadio(state, filePath, maxDurationMs, onEnd) {
+  const decoder = createDecoder(filePath, ['-t', String(maxDurationMs / 1000)]);
+  decoder.on('error', (error) => console.warn(`[Announcements] Could not decode ${filePath}:`, error.message));
+  const chunks = [];
+  // The prism wrapper never finishes when iterated, its process output does.
+  for await (const chunk of decoder.process.stdout) chunks.push(chunk);
+  if (state.currentSourceType !== 'radio') return false;
+  return state.player?.state.resource?.metadata?.mixer?.playAd(Buffer.concat(chunks), onEnd) || false;
+}
+
+async function deleteNowPlayingMessage(state) {
+  const messageId = state?.nowPlayingRadioMsgId;
+  const channel = state?.nowPlayingRadioChannel || state?.textChannel;
+  if (!messageId || !channel) return;
+  state.nowPlayingRadioMsgId = null;
+  try {
+    const message = await channel.messages.fetch(messageId);
+    await message.delete();
+  } catch (error) {
+    if (error.code !== 10008) {
+      console.warn(`[Radio] Could not delete Now Playing message ${messageId}:`, error.message);
+    }
+  }
+}
+
+// Menus only the user sees are closed once the Now Playing message is up.
+async function closePrivateMenu(interaction) {
+  if (interaction.message?.flags?.has(64)) await interaction.deleteReply().catch(() => {});
 }
 
 async function resumeRadioStream(guildId, guildStates, options = {}) {
@@ -268,7 +332,7 @@ async function resumeRadioStream(guildId, guildStates, options = {}) {
 
   try {
     console.log(`[Radio] Reopening ${channelInfo.name} for guild ${guildId}`);
-    const resource = await openStation(channelInfo);
+    const resource = await openStation(channelInfo, state.onRadioMetadata);
 
     if (guildStates.get(guildId) !== state ||
         (expectedPlaybackGeneration !== null &&
@@ -279,16 +343,12 @@ async function resumeRadioStream(guildId, guildStates, options = {}) {
     }
 
     state.currentSourceType = 'radio';
-    state.isAnnouncementPlaying = false;
-    state.resumeRadioAfterAnnouncement = false;
     state.player.play(resource);
     console.log(`[Radio] Resumed ${channelInfo.name} for guild ${guildId}`);
     return true;
   } catch (err) {
     console.error(`[Radio] Failed to resume stream for guild ${guildId}:`, err.message);
     state.currentSourceType = null;
-    state.isAnnouncementPlaying = false;
-    state.resumeRadioAfterAnnouncement = false;
     return false;
   }
 }
@@ -320,9 +380,11 @@ function buildFailureControls(station) {
 async function playRadioStream(interaction, channelOrKey, guildStates, options = {}) {
   const voiceChannel = interaction.member?.voice?.channel;
   const channelInfo = typeof channelOrKey === 'string' ? radioChannels[channelOrKey] : channelOrKey;
-  if (options.routed || !pool.isPooled() || !voiceChannel || !channelInfo?.url) {
-    return startRadioStream(interaction, channelOrKey, guildStates);
-  }
+  const start = async () => {
+    await startRadioStream(interaction, channelOrKey, guildStates);
+    if (guildStates.get(interaction.guildId)?.nowPlayingRadioMsgId) await closePrivateMenu(interaction);
+  };
+  if (options.routed || !pool.isPooled() || !voiceChannel || !channelInfo?.url) return start();
 
   const notify = (content) => interaction.followUp({ content, ephemeral: true }).catch(() => {});
   let route;
@@ -352,12 +414,12 @@ async function playRadioStream(interaction, channelOrKey, guildStates, options =
     return;
   }
   if (route.forwarded) {
-    await notify(`Häälestan kanalile **${channelInfo.name}** (${route.botName}).`);
+    await closePrivateMenu(interaction);
     return;
   }
 
   try {
-    await startRadioStream(interaction, channelOrKey, guildStates);
+    await start();
   } finally {
     pool.release(route.leaseId);
   }
@@ -422,8 +484,6 @@ async function startRadioStream(interaction, channelOrKey, guildStates) {
       lastPlayedRadioKey: null,
       lastPlayedRadioInfo: null,
       announcementIntervalId: null,
-      isAnnouncementPlaying: false,
-      resumeRadioAfterAnnouncement: false,
     };
     guildStates.set(guildId, state);
   }
@@ -446,22 +506,7 @@ async function startRadioStream(interaction, channelOrKey, guildStates) {
   }
   clearTimeout(state.timeoutId);
 
-  // Delete previous now-playing message
-  if (state.nowPlayingRadioMsgId && state.textChannel) {
-    try {
-      const messageChannel = state.nowPlayingRadioChannel || state.textChannel;
-      const previousMessage = await messageChannel.messages.fetch(state.nowPlayingRadioMsgId);
-      if (previousMessage) await previousMessage.delete();
-      console.log(`[Radio] Deleted previous Now Playing message ${state.nowPlayingRadioMsgId} for guild ${guildId}`);
-    } catch (error) {
-      if (error.code !== 10008) {
-        console.warn(`[Radio] Could not delete previous Now Playing message ${state.nowPlayingRadioMsgId}:`, error.message);
-      }
-    } finally {
-      state.nowPlayingRadioMsgId = null;
-    }
-  }
-
+  await deleteNowPlayingMessage(state);
   if (!isCurrent()) return;
 
   // Voice connection
@@ -561,13 +606,30 @@ async function startRadioStream(interaction, channelOrKey, guildStates) {
     state.nowPlayingRadioMsgId = sentMessage.id;
     state.nowPlayingRadioChannel = sentMessage.channel;
 
-    interaction.followUp?.({
-      content: `Häälestan kanalile **${channelInfo.name}**.`,
-      ephemeral: true
-    }).catch(() => { });
+    // Shows the current title and updates it as the station changes it.
+    let title = null;
+    let shownTitle = null;
+    let lastUpdateAt = 0;
+    let updateTimer = null;
+    const showTitle = () => {
+      updateTimer = null;
+      if (!isCurrent() || state.nowPlayingRadioMsgId !== sentMessage.id || title === shownTitle) return;
+      shownTitle = title;
+      lastUpdateAt = Date.now();
+      playEmbed.setFields(title ? [{ name: 'Praegu eetris', value: escapeMarkdown(title) }] : []);
+      sentMessage.edit({ embeds: [playEmbed] }).catch((error) => {
+        console.warn(`[Radio] Could not update the title for guild ${guildId}:`, error.message);
+      });
+    };
+    state.onRadioMetadata = (metadata) => {
+      title = parseTitle(metadata, channelInfo.name);
+      if (updateTimer || title === shownTitle) return;
+      updateTimer = setTimeout(showTitle, Math.max(0, lastUpdateAt + TITLE_UPDATE_INTERVAL_MS - Date.now()));
+      updateTimer.unref();
+    };
 
     try {
-      const resource = await openStation(channelInfo);
+      const resource = await openStation(channelInfo, state.onRadioMetadata);
       if (!isCurrent()) {
         resource.playStream?.destroy();
         await sentMessage.delete().catch(() => {});
@@ -688,6 +750,8 @@ function disableComponents(components) {
 module.exports = {
   radioChannels,
   buildFailureControls,
+  playAdOverRadio,
+  deleteNowPlayingMessage,
   findKnownStation,
   getStreamUrls,
   isHlsStream,
