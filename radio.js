@@ -22,6 +22,10 @@ const TITLE_UPDATE_INTERVAL_MS = 15_000;
 // How loud the radio stays under an ad: 0 is silent, 1 is normal.
 const parsedAdRadioVolume = Number.parseFloat(process.env.ANNOUNCEMENT_RADIO_VOLUME);
 const AD_RADIO_VOLUME = parsedAdRadioVolume >= 0 && parsedAdRadioVolume <= 1 ? parsedAdRadioVolume : 0.08;
+// Brings ads to about the loudness of the stations. The usual loudnorm filter
+// makes ads of a few seconds quieter instead.
+const AD_LOUDNESS_FILTER = 'speechnorm=e=12:p=0.9,' +
+  'acompressor=threshold=-18dB:ratio=4:makeup=3,alimiter=limit=0.84:level=false';
 const HLS_CONTENT_TYPE_PATTERN = /(?:application|audio)\/(?:vnd\.apple\.mpegurl|x-mpegurl)/i;
 
 function isHlsStream(url, contentType = '') {
@@ -275,7 +279,7 @@ function createMixedResource(input, sources = []) {
 // Plays an audio file over the current station. The file is decoded first, so
 // a broken one never affects the radio. Resolves to false if it did not start.
 async function playAdOverRadio(state, filePath, maxDurationMs, onEnd) {
-  const decoder = createDecoder(filePath, ['-t', String(maxDurationMs / 1000)]);
+  const decoder = createDecoder(filePath, ['-t', String(maxDurationMs / 1000), '-af', AD_LOUDNESS_FILTER]);
   decoder.on('error', (error) => console.warn(`[Announcements] Could not decode ${filePath}:`, error.message));
   const chunks = [];
   // The prism wrapper never finishes when iterated, its process output does.

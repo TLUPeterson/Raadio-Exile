@@ -69,7 +69,8 @@ channel cannot be reused in another channel until it is stopped.
 
 Sound files in `audio/announcements` play at random every `ANNOUNCEMENT_INTERVAL_MS`,
 aligned to the clock, or with `!reklaam`. The radio fades down, keeps playing
-quietly under the ad and fades back up.
+quietly under the ad and fades back up. Ads are raised to about the loudness of the
+stations, so quiet recordings are fine.
 
 ## Favorites
 
